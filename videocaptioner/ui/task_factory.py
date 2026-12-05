@@ -5,6 +5,7 @@ from typing import Optional
 from videocaptioner.config import MODEL_PATH
 from videocaptioner.core.entities import (
     LANGUAGES,
+    LOCAL_JAPANESE_ASR_MODELS,
     FullProcessTask,
     LLMServiceEnum,
     SubtitleConfig,
@@ -12,6 +13,7 @@ from videocaptioner.core.entities import (
     SynthesisConfig,
     SynthesisTask,
     TranscribeConfig,
+    TranscribeLanguageEnum,
     TranscribeTask,
     TranscriptAndSubtitleTask,
 )
@@ -56,6 +58,12 @@ class TaskFactory:
         """创建转录任务"""
         # 获取文件名
         file_name = Path(file_path).stem
+        transcribe_model = cfg.transcribe_model.value
+        source_language = (
+            TranscribeLanguageEnum.JAPANESE
+            if transcribe_model in LOCAL_JAPANESE_ASR_MODELS
+            else cfg.transcribe_language.value
+        )
 
         # 构建输出路径
         if need_next_task:
@@ -64,15 +72,15 @@ class TaskFactory:
                 Path(cfg.work_dir.value)
                 / file_name
                 / "subtitle"
-                / f"【原始字幕】{file_name}-{cfg.transcribe_model.value.value}-{cfg.transcribe_language.value.value}.srt"
+                / f"【原始字幕】{file_name}-{transcribe_model.value}-{source_language.value}.srt"
             )
         else:
             need_word_time_stamp = False
             output_path = str(Path(file_path).parent / f"{file_name}.srt")
 
         config = TranscribeConfig(
-            transcribe_model=cfg.transcribe_model.value,
-            transcribe_language=LANGUAGES[cfg.transcribe_language.value.value],
+            transcribe_model=transcribe_model,
+            transcribe_language=LANGUAGES[source_language.value],
             need_word_time_stamp=need_word_time_stamp,
             output_format=cfg.transcribe_output_format.value,
             # Whisper Cpp 配置

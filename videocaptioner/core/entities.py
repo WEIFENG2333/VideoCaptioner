@@ -121,6 +121,14 @@ class TranscribeModelEnum(Enum):
     WHISPER_API = "Whisper [API] ✨"
     FASTER_WHISPER = "FasterWhisper ✨"
     WHISPER_CPP = "WhisperCpp"
+    HAAS_JA = "Haas-ja-v1.0 [本地]"
+    QWEN3_ASR = "Qwen3-ASR-1.7B [本地]"
+
+
+LOCAL_JAPANESE_ASR_MODELS = (
+    TranscribeModelEnum.HAAS_JA,
+    TranscribeModelEnum.QWEN3_ASR,
+)
 
 
 class TranslatorServiceEnum(Enum):
@@ -505,6 +513,10 @@ ASR_LANGUAGE_CAPABILITIES: dict[TranscribeModelEnum, ASRLanguageCapability] = {
         supported_languages=_get_all_languages_except_auto(),
         supports_auto=True,
     ),
+    **{
+        model: ASRLanguageCapability([TranscribeLanguageEnum.JAPANESE], False)
+        for model in LOCAL_JAPANESE_ASR_MODELS
+    },
 }
 
 

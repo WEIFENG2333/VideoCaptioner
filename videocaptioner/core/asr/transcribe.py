@@ -1,11 +1,16 @@
 from videocaptioner.core.asr.asr_data import ASRData
 from videocaptioner.core.asr.bcut import BcutASR
 from videocaptioner.core.asr.chunked_asr import ChunkedASR
+from videocaptioner.core.asr.crispasr import CrispASR
 from videocaptioner.core.asr.faster_whisper import FasterWhisperASR
 from videocaptioner.core.asr.jianying import JianYingASR
 from videocaptioner.core.asr.whisper_api import WhisperAPI
 from videocaptioner.core.asr.whisper_cpp import WhisperCppASR
-from videocaptioner.core.entities import TranscribeConfig, TranscribeModelEnum
+from videocaptioner.core.entities import (
+    LOCAL_JAPANESE_ASR_MODELS,
+    TranscribeConfig,
+    TranscribeModelEnum,
+)
 
 
 def transcribe(audio_path: str, config: TranscribeConfig, callback=None) -> ASRData:
@@ -68,6 +73,18 @@ def _create_asr_instance(audio_path: str, config: TranscribeConfig) -> ChunkedAS
 
     elif model_type == TranscribeModelEnum.FASTER_WHISPER:
         return _create_faster_whisper_asr(audio_path, config)
+
+    elif model_type in LOCAL_JAPANESE_ASR_MODELS:
+        return ChunkedASR(
+            asr_class=CrispASR,
+            audio_path=audio_path,
+            asr_kwargs={
+                "model": model_type,
+                "need_word_time_stamp": config.need_word_time_stamp,
+                "use_cache": True,
+            },
+            chunk_concurrency=1,
+        )
 
     else:
         raise ValueError(f"Invalid transcription model: {model_type}")
