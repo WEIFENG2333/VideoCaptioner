@@ -7,7 +7,7 @@ import os
 import platform
 import subprocess
 
-from videocaptioner.core.entities import TranscribeModelEnum
+from videocaptioner.core.entities import LOCAL_JAPANESE_ASR_MODELS, TranscribeModelEnum
 
 logger = logging.getLogger(__name__)
 
@@ -135,15 +135,7 @@ def get_available_transcribe_models() -> list[TranscribeModelEnum]:
     Returns:
         list[TranscribeModelEnum]: 可用的转录模型列表
     """
-    all_models = list(TranscribeModelEnum)
-
-    # macOS 上过滤掉 FasterWhisper
-    if is_macos():
-        return [
-            model for model in all_models if model != TranscribeModelEnum.FASTER_WHISPER
-        ]
-
-    return all_models
+    return [model for model in TranscribeModelEnum if is_model_available(model)]
 
 
 def is_model_available(model: TranscribeModelEnum) -> bool:
@@ -156,6 +148,9 @@ def is_model_available(model: TranscribeModelEnum) -> bool:
     Returns:
         bool: 如果模型可用返回 True，否则返回 False
     """
+    if model in LOCAL_JAPANESE_ASR_MODELS:
+        return is_windows()
+
     # FasterWhisper 在 macOS 上不可用
     if is_macos() and model == TranscribeModelEnum.FASTER_WHISPER:
         return False
