@@ -331,7 +331,7 @@ class FasterWhisperASR(BaseASR):
 
 
 def is_rtx_50_series() -> bool:
-    """检测是否为 RTX 50 系显卡"""
+    """检测是否为 RTX 50 系显卡（含 RTX PRO Blackwell 系列）"""
     if GPUtil is None:
         logger.debug("GPUtil 未安装，无法检测 GPU 型号")
         return False
@@ -339,8 +339,8 @@ def is_rtx_50_series() -> bool:
         gpus = GPUtil.getGPUs()
         for gpu in gpus:
             gpu_name = gpu.name.lower()
-            # 检测是否包含 50 系列标识，如 RTX 5090, RTX 5080 等
-            if re.search(r"rtx\s*50\d{2}", gpu_name):
+            # 检测 50 系列及 Blackwell 架构显卡，如 RTX 5090, RTX PRO 6000 Blackwell 等
+            if re.search(r"rtx\s*(?:50\d{2}|pro\s*\d{4})|\bblackwell\b", gpu_name):
                 logger.debug(f"Detected RTX 50 系显卡: {gpu.name}")
                 return True
     except Exception as e:
