@@ -29,6 +29,8 @@ logger = setup_logger("llm_client")
 def normalize_base_url(base_url: str) -> str:
     """Normalize API base URL by ensuring /v1 suffix when needed."""
     url = base_url.strip()
+    if not url:
+        return ""
     parsed = urlparse(url)
     path = parsed.path.rstrip("/")
 
