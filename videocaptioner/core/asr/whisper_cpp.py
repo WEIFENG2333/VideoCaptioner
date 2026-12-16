@@ -1,77 +1,172 @@
 import os
+import queue
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Union
+from typing import Any, Callable, List, Optional, Sequence, Union
 
 from ...config import MODEL_PATH
 from ..utils.logger import setup_logger
-from ..utils.subprocess_helper import StreamReader
+from . import audio_chunker, backends
 from .asr_data import ASRData, ASRDataSeg
 from .base import BaseASR
-from .status import ASRStatus
 
 logger = setup_logger("whisper_asr")
 
+ZH_PROMPT = "你好，我们需要使用简体中文，以下是普通话的句子。"
+
+# 用户可见的运行设备选项（不再用 -1/0 索引）
+DEVICE_CHOICES = ("AMD", "NVIDIA", "CPU")
+
 
 class WhisperCppASR(BaseASR):
-    """Whisper.cpp local ASR implementation.
+    """whisper.cpp 本地识别（支持 AMD/NVIDIA 显卡加速 + 多语言混合视频）。
 
-    Runs whisper.cpp binary for local ASR processing.
+    自动识别两种引擎：
+    * 官方 whisper-cli（Vulkan / HIP / CUDA / Metal，含 CPU 回退）
+    * Windows 内置 whisper-cpp.exe（Const-me DirectCompute，A/N/Intel 通用）
+
+    ``device`` 取值为 ``"AMD"`` / ``"NVIDIA"`` / ``"CPU"``：
+    按厂商标识挑选 GPU 后端与适配器，检测不到对应显卡时自动回退 CPU。
+
+    ``multilingual=True`` 时会先按静音把音频切成小段，再让
+    whisper.cpp 对**每个片段单独做语言检测**。因为 whisper.cpp 的
+    ``-l auto`` 只在每个输入文件开头检测一次，整片一次性喂进去时
+    中/英/日/俄混说会被锁定成同一种语言。
     """
 
     def __init__(
         self,
         audio_input: Union[str, bytes],
-        language="en",
+        language: str = "en",
         whisper_cpp_path=None,
         whisper_model=None,
         use_cache: bool = False,
         need_word_time_stamp: bool = False,
+        device: str = "AMD",
+        model_path=None,
+        model_dir=None,
+        program=None,
+        multilingual: bool = False,
     ):
         super().__init__(audio_input, use_cache)
-
-        if isinstance(audio_input, str):
-            assert os.path.exists(audio_input), f"Audio file not found: {audio_input}"
-            assert audio_input.endswith(
-                ".wav"
-            ), f"Audio must be WAV format: {audio_input}"
-
-        # Auto-detect whisper executable if not provided
-        if whisper_cpp_path is None:
-            whisper_cpp_path = detect_whisper_executable()
-
-        # Find model file in models directory
-        if whisper_model:
-            models_dir = Path(MODEL_PATH)
-            model_files = list(models_dir.glob(f"*ggml*{whisper_model}*.bin"))
-            if not model_files:
-                raise ValueError(
-                    f"Model file not found in {models_dir} for: {whisper_model}"
-                )
-            model_path = str(model_files[0])
-            logger.debug(f"Model found: {model_path}")
-        else:
-            raise ValueError("whisper_model cannot be empty")
-
-        self.model_path = model_path
-        self.whisper_cpp_path = Path(whisper_cpp_path)
         self.need_word_time_stamp = need_word_time_stamp
-        self.language = language
 
+        self.multilingual = bool(multilingual)
+        # 多语言模式下必须让 whisper 自己判断语言，用户选择的源语言会被忽略
+        self.language = "auto" if self.multilingual else (language or "auto")
         self.process = None
+        self.detected_languages: List[str] = []
+
+        device_choice = (device or "CPU").strip().upper()
+        if device_choice not in DEVICE_CHOICES:
+            device_choice = "CPU"
+        self.device_choice = device_choice
+
+        # 引擎探测 -----------------------------------------------------------
+        requested_program = program or whisper_cpp_path
+        vendor = device_choice.lower() if device_choice in ("AMD", "NVIDIA") else None
+        self.engine = backends.find_engine(
+            requested_program,
+            prefer="cpu" if device_choice == "CPU" else "gpu",
+            vendor=vendor,
+        )
+        if self.engine is None:
+            raise RuntimeError(
+                "未找到可用的 whisper.cpp 程序（whisper-cli / whisper-cpp）。"
+                "请把 whisper-cli.exe 放入 resource\\bin\\whisper-cpp-vulkan，"
+                "或在设置中填写程序路径。"
+            )
+        self.whisper_cpp_path = self.engine.path
+        self.device_plan = backends.plan_device(self.engine, device_choice)
+        logger.info("WhisperCpp 引擎: %s", self.engine.describe())
+        logger.info("WhisperCpp 设备: %s", self.device_plan.reason)
+
+        # 模型解析 -----------------------------------------------------------
+        self.model_path = self._resolve_model(whisper_model, model_path, model_dir)
+        logger.info("找到模型文件: %s", self.model_path)
+        if self.multilingual:
+            logger.info("已启用多语言混合识别：将按静音分段、逐段检测语言")
+
+    @staticmethod
+    def _resolve_model(whisper_model, model_path, model_dir=None):
+        if model_path:
+            explicit = Path(model_path).expanduser()
+            if explicit.is_file():
+                return str(explicit)
+            raise ValueError(f"指定的 whisper.cpp 模型文件不存在: {model_path}")
+
+        if not whisper_model:
+            raise ValueError("whisper_model 不能为空")
+
+        search_dirs = []
+        if model_dir:
+            custom_dir = Path(model_dir).expanduser()
+            if not custom_dir.is_dir():
+                raise ValueError(f"whisper.cpp 模型目录不存在: {model_dir}")
+            search_dirs.append(custom_dir)
+
+        default_dir = Path(MODEL_PATH)
+        if default_dir.is_dir():
+            search_dirs.append(default_dir)
+
+        if not search_dirs:
+            raise ValueError(f"模型目录不存在: {default_dir}，请先下载模型")
+
+        for directory in search_dirs:
+            exact = directory / f"ggml-{whisper_model}.bin"
+            if exact.is_file():
+                return str(exact)
+
+        for directory in search_dirs:
+            model_files = sorted(directory.glob(f"*ggml*{whisper_model}*.bin"))
+            if model_files:
+                return str(model_files[0])
+
+        searched = "、".join(str(d) for d in search_dirs)
+        raise ValueError(
+            f"未找到模型 '{whisper_model}'，已搜索: {searched}。"
+            "请下载模型，或在设置中指定模型目录/模型文件。"
+        )
+
+    # ------------------------------------------------------------------
+    # 命令行
+    # ------------------------------------------------------------------
+    def _engine_args(self, device_args: Sequence[str]) -> list:
+        """引擎 + 模型 + 语言 + 输出格式，不含输入文件。"""
+        args = [
+            str(self.engine.path),
+            "-m",
+            str(self.model_path),
+            "-l",
+            self.language or "auto",
+            "-osrt",
+        ]
+        if self.engine.flavor == "upstream":
+            args.extend(["-pp", "-t", str(self._thread_count())])
+        args.extend(device_args)
+        if self.language == "zh" and self.engine.flavor == "upstream":
+            args.extend(["--prompt", ZH_PROMPT])
+        return args
+
+    @staticmethod
+    def _thread_count():
+        return max(1, min(8, os.cpu_count() or 4))
+
+    def _expected_output(self, temp_dir: Path, out_base):
+        if self.engine.flavor == "upstream" and out_base:
+            return temp_dir / f"{out_base}.srt"
+        return temp_dir / "audio.wav.srt"
 
     def _make_segments(self, resp_data: str) -> List[ASRDataSeg]:
         asr_data = ASRData.from_srt(resp_data)
-        # 过滤掉纯音乐标记
         filtered_segments = []
         for seg in asr_data.segments:
             text = seg.text.strip()
-            # 保留不以【、[、(、（开头的文本
             if not (
                 text.startswith("【")
                 or text.startswith("[")
@@ -81,164 +176,410 @@ class WhisperCppASR(BaseASR):
                 filtered_segments.append(seg)
         return filtered_segments
 
-    def _build_command(
-        self, wav_path, output_path, is_const_me_version: bool
-    ) -> list[str]:
-        """Build whisper-cpp command line arguments."""
-        whisper_params = [
-            str(self.whisper_cpp_path),
-            "-m",
-            str(self.model_path),
-            "-f",
-            str(wav_path),
-            "-l",
-            self.language or "auto",
-            "--output-srt",
-        ]
-
-        if not is_const_me_version:
-            if sys.platform != "darwin":
-                whisper_params.append("--no-gpu")
-
-            whisper_params.extend(
-                ["--output-file", str(output_path.with_suffix(""))]
-            )
-
-        if self.language == "zh":
-            whisper_params.extend(
-                ["--prompt", "你好，我们需要使用简体中文，以下是普通话的句子。"]
-            )
-
-        return whisper_params
+    # ------------------------------------------------------------------
+    # 执行
+    # ------------------------------------------------------------------
+    def _wav_for_run(self) -> str:
+        """返回可用于 ffmpeg/whisper 的 WAV 路径；bytes 输入先落盘。"""
+        if isinstance(self.audio_input, str) and os.path.exists(self.audio_input):
+            return self.audio_input
+        if self.file_binary:
+            wav = Path(tempfile.gettempdir()) / "bk_asr" / f"vc-input-{self.crc32_hex}.wav"
+            wav.parent.mkdir(parents=True, exist_ok=True)
+            if not wav.is_file():
+                wav.write_bytes(self.file_binary)
+            return str(wav)
+        raise ValueError("没有可用的音频数据")
 
     def _run(
         self, callback: Optional[Callable[[int, str], None]] = None, **kwargs: Any
     ) -> str:
-        def _default_callback(_progress: int, _message: str) -> None:
-            pass
-
         if callback is None:
-            callback = _default_callback
 
-        is_const_me_version = True if os.name == "nt" else False
+            def _null_callback(x: int, y: str) -> None:
+                return None
 
-        with tempfile.TemporaryDirectory() as temp_path:
-            temp_dir = Path(temp_path)
-            wav_path = temp_dir / "whisper_cpp_audio.wav"
-            output_path = wav_path.with_suffix(".srt")
+            callback = _null_callback
 
+        wav_source = self._wav_for_run()
+        temp_dir = self._new_temp_dir()
+        try:
+            if self.multilingual:
+                if self.engine.flavor == "upstream":
+                    return self._run_multilingual(temp_dir, callback, wav_source)
+                logger.warning(
+                    "内置 DirectCompute 引擎不支持逐段语言检测，"
+                    "本次使用整段自动识别；建议改用 whisper-cli（Vulkan 版）"
+                )
+            return self._run_single(temp_dir, callback, wav_source)
+        except RuntimeError:
+            raise
+        except Exception as e:  # noqa: BLE001 - 统一包装成可读错误
+            logger.exception("处理失败")
+            raise RuntimeError(f"生成 SRT 文件失败: {str(e)}") from e
+        finally:
+            self._stop_process()
+            self._cleanup_temp(temp_dir)
+
+    def _run_single(self, temp_dir: Path, callback: Callable, wav_source: str) -> str:
+        wav_path = temp_dir / "audio.wav"
+        shutil.copy2(wav_source, wav_path)
+
+        out_base = "out" if self.engine.flavor == "upstream" else None
+        output_path = self._expected_output(temp_dir, out_base)
+
+        def build(device_args: Sequence[str]) -> list:
+            cmd = self._engine_args(device_args) + ["-f", wav_path.name]
+            if out_base:
+                cmd.extend(["-of", out_base])
+            return cmd
+
+        total_duration = self._audio_seconds(wav_source) or 600
+        logger.info("音频总时长: %d 秒", int(total_duration))
+
+        rc, tail = self._execute_with_fallback(
+            build, temp_dir, total_duration, callback
+        )
+        if rc != 0:
+            details = "\n".join(tail[-8:])
+            raise RuntimeError(
+                f"WhisperCPP 执行失败 (exit code {rc})"
+                + (f":\n{details}" if details else "")
+            )
+
+        # 等原生程序把 SRT 落盘
+        output_path = self._wait_for_srt(temp_dir, output_path)
+        callback(100, "转换完成")
+        return output_path.read_text(encoding="utf-8", errors="replace")
+
+    def _run_multilingual(
+        self, temp_dir: Path, callback: Callable, wav_source: str
+    ) -> str:
+        duration = self._audio_seconds(wav_source) or 600
+        silences = audio_chunker.detect_silences(wav_source)
+        chunks = audio_chunker.plan_chunks(duration, silences)
+        logger.info("多语言混合识别：音频 %.1f 秒，切分为 %d 段", duration, len(chunks))
+
+        if len(chunks) <= 1:
+            # 没有可切的停顿，退回单次识别（仍然是 -l auto）
+            logger.info("未找到可用停顿，退回整段自动识别")
+            return self._run_single(temp_dir, callback, wav_source)
+
+        paths = audio_chunker.split_audio(
+            wav_source, chunks, temp_dir / "parts"
+        )
+        chunk_seconds = [max(0.1, end - start) for start, end in chunks]
+
+        def build(device_args: Sequence[str]) -> list:
+            cmd = self._engine_args(device_args)
+            for path in paths:
+                cmd.extend(["-f", str(path)])
+            return cmd
+
+        rc, tail = self._execute_with_fallback(
+            build, temp_dir, sum(chunk_seconds), callback, chunk_seconds
+        )
+        if rc != 0:
+            details = "\n".join(tail[-8:])
+            raise RuntimeError(
+                f"WhisperCPP 多语言分段识别失败 (exit code {rc})"
+                + (f":\n{details}" if details else "")
+            )
+
+        self._log_languages()
+        merged = self._merge_chunk_srts(chunks, paths)
+        if not merged.has_data():
+            details = "\n".join(tail[-8:])
+            raise RuntimeError(
+                "WhisperCPP 未生成有效字幕" + (f":\n{details}" if details else "")
+            )
+        callback(100, "转换完成")
+        return merged.to_srt()
+
+    def _merge_chunk_srts(
+        self, chunks: Sequence[tuple], paths: Sequence[Path]
+    ) -> ASRData:
+        """把每段 SRT 的时间轴平移到整片起点后合并。"""
+        segments: List[ASRDataSeg] = []
+        missing = 0
+        for (start, _end), path in zip(chunks, paths):
+            srt_path = Path(str(path) + ".srt")
+            if not srt_path.is_file():
+                missing += 1
+                logger.warning("分段字幕缺失: %s", srt_path.name)
+                continue
             try:
-                # 复制音频文件
-                if isinstance(self.audio_input, str):
-                    shutil.copy2(self.audio_input, wav_path)
-                else:
-                    if self.file_binary:
-                        wav_path.write_bytes(self.file_binary)
-                    else:
-                        raise ValueError("No audio data available")
-
-                # Build command
-                whisper_params = self._build_command(
-                    wav_path, output_path, is_const_me_version
+                data = ASRData.from_srt(
+                    srt_path.read_text(encoding="utf-8", errors="replace")
                 )
-                logger.debug("Whisper.cpp command: %s", " ".join(whisper_params))
+            except Exception:  # noqa: BLE001 - 单个分段坏掉不应拖垮整片
+                missing += 1
+                logger.exception("解析分段字幕失败: %s", srt_path.name)
+                continue
+            offset = int(round(start * 1000))
+            for seg in data.segments:
+                seg.start_time += offset
+                seg.end_time += offset
+                segments.append(seg)
 
-                # Get audio duration
-                total_duration = self.audio_duration
-                logger.debug("Audio duration: %d seconds", total_duration)
+        if missing:
+            logger.warning("有 %d 个分段没有产出字幕", missing)
 
-                # Start process
-                self.process = subprocess.Popen(
-                    whisper_params,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    bufsize=1,
-                )
+        # 去重 / 修正相邻分段的重叠
+        cleaned: List[ASRDataSeg] = []
+        for seg in sorted(segments, key=lambda item: item.start_time):
+            if cleaned and seg.start_time < cleaned[-1].end_time:
+                seg.start_time = cleaned[-1].end_time
+            if seg.end_time > seg.start_time:
+                cleaned.append(seg)
+        return ASRData(cleaned)
 
-                logger.debug(f"Whisper.cpp process started, PID: {self.process.pid}")
+    def _log_languages(self) -> None:
+        """记录每段检测到的语言，方便确认混合语言是否识别正确。"""
+        if not self.detected_languages:
+            return
+        summary = "、".join(
+            f"{index}:{lang}" for index, lang in enumerate(self.detected_languages)
+        )
+        logger.info("分段语言检测结果: %s", summary)
+        unique = list(dict.fromkeys(self.detected_languages))
+        if len(unique) > 1:
+            logger.info("检测到多语言混说: %s", ", ".join(unique))
 
-                # Process output with StreamReader
-                reader = StreamReader(self.process)
-                reader.start_reading()
+    # ------------------------------------------------------------------
+    # 子进程执行 / 进度
+    # ------------------------------------------------------------------
+    def _execute_with_fallback(
+        self,
+        build: Callable[[Sequence[str]], list],
+        cwd: Path,
+        total_seconds: float,
+        callback: Callable,
+        file_seconds: Optional[Sequence[float]] = None,
+    ) -> tuple:
+        rc, tail = self._execute(
+            build(self.device_plan.args), cwd, total_seconds, callback, file_seconds
+        )
+        # 显卡驱动偶发崩溃 / 显存不足时自动回退 CPU，避免整个任务失败
+        if (
+            rc != 0
+            and self.device_plan.use_gpu
+            and self.engine.flavor == "upstream"
+        ):
+            logger.warning("显卡推理失败 (exit %s)，自动回退 CPU 重试", rc)
+            callback(1, "显卡加速失败，正在回退 CPU")
+            self._clear_srt_outputs(cwd)
+            cpu_rc, cpu_tail = self._execute(
+                build(("-ng",)), cwd, total_seconds, callback, file_seconds
+            )
+            if cpu_rc == 0:
+                logger.info("CPU 回退成功")
+                return cpu_rc, cpu_tail
+            logger.error("CPU 回退仍然失败")
+            return rc, tail + ["--- CPU 回退也失败 ---"] + cpu_tail
+        return rc, tail
 
-                last_progress = 0
+    def _execute(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        total_seconds: float,
+        callback: Callable,
+        file_seconds: Optional[Sequence[float]] = None,
+    ) -> tuple:
+        logger.info("完整命令行参数: %s", subprocess.list2cmdline(list(cmd)))
+        self.process = subprocess.Popen(
+            list(cmd),
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
+        )
 
-                while True:
-                    # Check process status
-                    if self.process.poll() is not None:
-                        time.sleep(0.2)
-                        for stream_name, line in reader.get_remaining_output():
-                            if stream_name == "stderr":
-                                logger.debug(f"[stderr] {line.strip()}")
+        # 后台读线程：避免阻塞式 readline 卡死
+        lines: queue.Queue = queue.Queue()
+        tail: List[str] = []
+
+        def _pump(stream):
+            try:
+                for line in iter(stream.readline, ""):
+                    lines.put(line)
+            finally:
+                lines.put(None)
+
+        reader = threading.Thread(
+            target=_pump, args=(self.process.stdout,), daemon=True
+        )
+        reader.start()
+
+        completed = 0
+        last_progress = 0
+        total_seconds = max(1.0, float(total_seconds))
+        segments_total = len(file_seconds) if file_seconds else 0
+
+        def _report(fraction: float):
+            nonlocal last_progress
+            value = max(0, min(int(fraction * 99), 99))
+            if value > last_progress:
+                last_progress = value
+                callback(value, f"{value}% 正在转换")
+
+        try:
+            while True:
+                try:
+                    line = lines.get(timeout=0.2)
+                except queue.Empty:
+                    if self.process.poll() is not None and lines.empty():
                         break
+                    continue
+                if line is None:
+                    break
 
-                    # Non-blocking output reading
-                    output = reader.get_output(timeout=0.1)
-                    if output:
-                        stream_name, line = output
+                text = line.strip()
+                if not text:
+                    continue
+                tail.append(text)
+                if len(tail) > 60:
+                    tail.pop(0)
 
-                        if stream_name == "stdout":
-                            logger.debug(f"[stdout] {line.strip()}")
+                if "auto-detected language" in text:
+                    if match := re.search(
+                        r"auto-detected language:\s*([A-Za-z_\-]+)", text
+                    ):
+                        self.detected_languages.append(match.group(1))
+                        logger.info(
+                            "第 %d 段语言: %s",
+                            len(self.detected_languages),
+                            match.group(1),
+                        )
+                    continue
 
-                            # Parse progress
-                            if " --> " in line and "[" in line:
-                                try:
-                                    time_str = (
-                                        line.split("[")[1].split(" -->")[0].strip()
-                                    )
-                                    parts = time_str.split(":")
-                                    current_time = sum(
-                                        float(x) * y
-                                        for x, y in zip(reversed(parts), [1, 60, 3600])
-                                    )
-                                    progress = int(
-                                        min(current_time / total_duration * 100, 98)
-                                    )
+                if "output_srt: saving output" in text:
+                    completed += 1
+                    if file_seconds and segments_total:
+                        done = sum(file_seconds[:completed])
+                        _report(min(1.0, done / total_seconds))
+                    continue
 
-                                    if progress > last_progress:
-                                        last_progress = progress
-                                        callback(progress, f"{progress}%")
-                                except (ValueError, IndexError) as e:
-                                    logger.debug(f"Progress parse failed: {e}")
-                        else:
-                            logger.debug(f"[stderr] {line.strip()}")
+                # whisper-cli -pp 的输出
+                if match := re.search(r"progress\s*=\s*(\d+)%", text):
+                    percent = min(100, int(match.group(1))) / 100.0
+                    if file_seconds and segments_total:
+                        index = min(completed, segments_total - 1)
+                        done = sum(file_seconds[:index])
+                        current = file_seconds[index] * percent
+                        _report(min(1.0, (done + current) / total_seconds))
+                    else:
+                        _report(percent)
+                    continue
 
-                # Check return code
-                if self.process.returncode != 0:
-                    raise RuntimeError(
-                        f"Whisper.cpp failed with code: {self.process.returncode}"
-                    )
-
-                callback(*ASRStatus.COMPLETED.callback_tuple())
-                logger.debug("Whisper.cpp ASR completed")
-
-                # Read result file
-                srt_path = output_path
-                if not srt_path.exists():
-                    time.sleep(5)
-                    if not srt_path.exists():
-                        raise RuntimeError(f"Output file not generated: {srt_path}")
-
-                return srt_path.read_text(encoding="utf-8")
-
-            except Exception as e:
-                logger.exception("ASR processing failed")
-                if self.process and self.process.poll() is None:
-                    self.process.terminate()
+                if " --> " in text and "[" in text:
                     try:
-                        self.process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        self.process.kill()
-                        self.process.wait()
-                raise RuntimeError(f"SRT generation failed: {str(e)}")
+                        time_str = text.split("[")[1].split(" -->")[0].strip()
+                        current_time = sum(
+                            float(x) * y
+                            for x, y in zip(
+                                reversed(time_str.split(":")), [1, 60, 3600]
+                            )
+                        )
+                        if file_seconds and segments_total:
+                            index = min(completed, segments_total - 1)
+                            done = sum(file_seconds[:index])
+                            _report(
+                                min(1.0, (done + current_time) / total_seconds)
+                            )
+                        else:
+                            _report(min(1.0, current_time / total_seconds))
+                    except (ValueError, IndexError):
+                        continue
+        finally:
+            try:
+                returncode = self.process.wait(timeout=600)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                returncode = self.process.wait()
+            reader.join(timeout=3.0)
+            try:
+                if self.process.stdout:
+                    self.process.stdout.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.process = None
 
-    def _get_key(self):
-        return f"{self.crc32_hex}-{self.need_word_time_stamp}-{self.model_path}-{self.language}"
+        return returncode, tail
+
+    def _clear_srt_outputs(self, cwd: Path) -> None:
+        # 分段模式下 SRT 写在 parts/ 子目录里，必须递归清理，
+        # 否则 CPU 重试会和上次显卡失败留下的半成品混在一起
+        for srt in Path(cwd).rglob("*.srt"):
+            try:
+                srt.unlink()
+            except OSError:
+                pass
+
+    def _wait_for_srt(self, temp_dir: Path, output_path: Path) -> Path:
+        for _ in range(50):
+            if output_path.exists():
+                return output_path
+            time.sleep(0.2)
+        produced = sorted(temp_dir.glob("*.srt"))
+        if produced:
+            if len(produced) > 1:
+                produced.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            return produced[0]
+        raise RuntimeError("WhisperCPP 未生成字幕文件")
+
+    # ------------------------------------------------------------------
+    # 资源管理
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _new_temp_dir() -> Path:
+        root = Path(tempfile.gettempdir()) / "bk_asr"
+        root.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix="whisper-cpp-", dir=str(root)))
+
+    def _stop_process(self) -> None:
+        process = self.process
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            except Exception:  # noqa: BLE001
+                pass
+        self.process = None
+
+    @staticmethod
+    def _cleanup_temp(temp_dir: Path) -> None:
+        """Windows 上子进程/杀毒软件可能短暂占用文件，重试几次且不再抛异常。"""
+        for attempt in range(6):
+            try:
+                shutil.rmtree(temp_dir)
+                return
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                if attempt == 5:
+                    logger.warning("临时目录清理失败（可手动删除）: %s (%s)", temp_dir, exc)
+                    return
+                time.sleep(0.15 * (attempt + 1))
+
+    # ------------------------------------------------------------------
+    # 其它
+    # ------------------------------------------------------------------
+    def _audio_seconds(self, wav_source: str) -> float:
+        seconds = audio_chunker.audio_duration(wav_source)
+        if seconds > 0:
+            return seconds
+        return float(self.get_audio_duration(wav_source) or 0)
 
     def get_audio_duration(self, filepath: str) -> int:
-        """Get audio file duration in seconds using ffmpeg."""
         try:
             cmd = ["ffmpeg", "-i", filepath]
             result = subprocess.run(
@@ -252,35 +593,27 @@ class WhisperCppASR(BaseASR):
             info = result.stderr
             if duration_match := re.search(r"Duration: (\d+):(\d+):(\d+\.\d+)", info):
                 hours, minutes, seconds = map(float, duration_match.groups())
-                duration_seconds = hours * 3600 + minutes * 60 + seconds
-                return int(duration_seconds)
+                return int(hours * 3600 + minutes * 60 + seconds)
             return 600
         except Exception as e:
-            logger.exception("Failed to get audio duration: %s", str(e))
+            logger.exception("获取音频时长时出错: %s", str(e))
             return 600
 
-
-def detect_whisper_executable() -> str:
-    """Detect available whisper-cpp executable name."""
-    # Try new version first (whisper-cli)
-    if shutil.which("whisper-cli"):
-        return "whisper-cli"
-
-    # Fall back to old version (whisper-cpp)
-    if shutil.which("whisper-cpp"):
-        return "whisper-cpp"
-
-    # Neither found
-    raise RuntimeError("Neither 'whisper-cli' nor 'whisper-cpp' found in PATH. ")
+    def _get_key(self):
+        return (
+            f"{self.crc32_hex}-{self.need_word_time_stamp}-{self.model_path}-"
+            f"{self.language}-{self.engine.path}-{self.engine.display_backend}-"
+            f"{self.device_plan.use_gpu}-{self.device_plan.gpu_index}-"
+            f"{self.device_choice}-ml{int(self.multilingual)}"
+        )
 
 
 if __name__ == "__main__":
-    # 简短示例
     asr = WhisperCppASR(
-        audio_input="audio.mp3",
+        audio_input="audio.wav",
         whisper_model="tiny",
-        whisper_cpp_path="bin/whisper-cpp.exe",
         language="en",
         need_word_time_stamp=True,
+        device="AMD",
     )
     asr_data = asr._run(callback=print)

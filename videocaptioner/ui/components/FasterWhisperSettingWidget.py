@@ -741,7 +741,10 @@ class FasterWhisperSettingWidget(QWidget):
             cfg.faster_whisper_device,
             FIF.IOT,
             self.tr("运行设备"),
-            self.tr("模型运行设备"),
+            self.tr(
+                "cuda = GPU 加速（仅 NVIDIA）；AMD 显卡没有 CUDA 构建，"
+                "请选 cpu，或改用 WhisperCpp 走 Vulkan 加速"
+            ),
             ["cuda", "cpu"],
             self.setting_group,
         )

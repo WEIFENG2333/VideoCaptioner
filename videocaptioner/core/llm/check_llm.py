@@ -2,9 +2,10 @@
 
 from typing import Literal, Optional
 
+import httpx
 import openai
 
-from videocaptioner.core.llm.client import normalize_base_url
+from videocaptioner.core.llm.client import is_local_base_url, normalize_base_url
 
 
 def check_llm_connection(
@@ -26,9 +27,16 @@ def check_llm_connection(
         # 创建OpenAI客户端并发送请求到API
         base_url = normalize_base_url(base_url)
         api_key = api_key.strip()
-        response = openai.OpenAI(
-            base_url=base_url, api_key=api_key, timeout=60
-        ).chat.completions.create(
+        # 本地地址不走系统代理（Windows 注册表代理会让本机请求 502）
+        client = openai.OpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=60,
+            http_client=httpx.Client(
+                trust_env=not is_local_base_url(base_url), timeout=60
+            ),
+        )
+        response = client.chat.completions.create(
             model=model,
             messages=[
                 {"role": "system", "content": "You are a helpful assistant."},

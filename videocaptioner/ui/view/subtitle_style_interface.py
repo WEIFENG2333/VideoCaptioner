@@ -2,7 +2,6 @@ import json
 from pathlib import Path
 from typing import Optional, Tuple
 
-from PIL import ImageFont
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QColor, QFontDatabase
 from PyQt5.QtWidgets import QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
@@ -539,21 +538,14 @@ class SubtitleStyleInterface(QWidget):
         fontDatabase = QFontDatabase()
         fontFamilies = fontDatabase.families()
 
-        # 过滤系统字体：
-        # 1. 排除私有字体（以 . 开头）
-        # 2. 排除已有的内置字体
-        # 3. 只保留 PIL 能实际加载的字体（用于圆角背景渲染）
-        system_fonts = []
-        for font_name in fontFamilies:
-            if font_name.startswith(".") or font_name in builtin_font_names:
-                continue
-            # 测试 PIL 是否能加载此字体
-            try:
-                ImageFont.truetype(font_name, 12)  # 测试用小尺寸
-                system_fonts.append(font_name)
-            except (OSError, IOError):
-                # PIL 无法加载，跳过此字体
-                pass
+        # 过滤系统字体：排除私有字体（以 . 开头）和已内置的字体。
+        # 与旧版 1.3.3 一致列出全部系统字体；PIL 加载不了的名字在
+        # 圆角背景渲染时会自动回退到内置字体，ASS 模式走 libass 不受影响。
+        system_fonts = [
+            font_name
+            for font_name in fontFamilies
+            if not font_name.startswith(".") and font_name not in builtin_font_names
+        ]
 
         # 合并字体列表：内置字体在最前面
         all_fonts = builtin_font_names + sorted(system_fonts)

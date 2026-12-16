@@ -77,6 +77,10 @@ class TaskFactory:
             output_format=cfg.transcribe_output_format.value,
             # Whisper Cpp 配置
             whisper_model=cfg.whisper_model.value,
+            whisper_cpp_device=cfg.whisper_cpp_device.value,
+            whisper_cpp_multilingual=cfg.whisper_cpp_multilingual.value,
+            whisper_cpp_program=cfg.whisper_cpp_program.value,
+            whisper_cpp_model_dir=cfg.whisper_cpp_model_dir.value,
             # Whisper API 配置
             whisper_api_key=cfg.whisper_api_key.value,
             whisper_api_base=cfg.whisper_api_base.value,
@@ -93,6 +97,15 @@ class TaskFactory:
             faster_whisper_ff_mdx_kim2=cfg.faster_whisper_ff_mdx_kim2.value,
             faster_whisper_one_word=cfg.faster_whisper_one_word.value,
             faster_whisper_prompt=cfg.faster_whisper_prompt.value,
+            # 本地扩展引擎
+            aliyun_api_key=cfg.aliyun_api_key.value,
+            tencent_secret_id=cfg.tencent_secret_id.value,
+            tencent_secret_key=cfg.tencent_secret_key.value,
+            tencent_appid=cfg.tencent_appid.value,
+            sherpa_model_type=cfg.sherpa_model_type.value,
+            sherpa_model_dir=str(cfg.sherpa_model_dir.value),
+            sherpa_device=cfg.sherpa_device.value,
+            timeline_align=cfg.timeline_align.value,
         )
 
         task = TranscribeTask(
@@ -227,6 +240,7 @@ class TaskFactory:
             subtitle_layout=cfg.subtitle_layout.value,
             ass_style=TaskFactory.get_ass_style(cfg.subtitle_style_name.value) if use_style else "",
             rounded_style=TaskFactory.get_rounded_style() if use_style else None,
+            video_encoder=cfg.video_encoder.value,
         )
 
         task = SynthesisTask(

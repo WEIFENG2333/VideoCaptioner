@@ -156,6 +156,18 @@ class SettingInterface(ScrollArea):
             texts=[quality.value for quality in cfg.video_quality.validator.options],  # type: ignore
             parent=self.subtitleGroup,
         )
+        # 本地修改版移植：硬字幕编码加速
+        self.videoEncoderCard = ComboBoxSettingCard(
+            cfg.video_encoder,
+            FIF.SPEED_HIGH,
+            self.tr("编码加速"),
+            self.tr(
+                "auto：检测到 AMD/NVIDIA/Intel 显卡时用硬件编码（AMF/NVENC/QSV）；"
+                "cpu：始终用 libx264 软件编码"
+            ),
+            texts=["auto", "cpu"],
+            parent=self.subtitleGroup,
+        )
 
         # 保存配置卡片
         self.savePathCard = PushSettingCard(
@@ -205,6 +217,17 @@ class SettingInterface(ScrollArea):
             texts=["简体中文", "繁體中文", "English", self.tr("使用系统设置")],
             parent=self.personalGroup,
         )
+        # 本地扩展：任务完成后自动关机
+        self.shutdownAfterTaskCard = SwitchSettingCard(
+            FIF.POWER_BUTTON,
+            self.tr("任务完成后关机"),
+            self.tr(
+                "开启后，单文件转录或批量任务全部完成时预约关机"
+                "（60 秒，终端执行 shutdown /a 可取消）"
+            ),
+            cfg.shutdown_after_task,
+            self.personalGroup,
+        )
 
         # 关于卡片
         self.helpCard = HyperlinkCard(
@@ -245,6 +268,7 @@ class SettingInterface(ScrollArea):
         self.subtitleGroup.addSettingCard(self.needVideoCard)
         self.subtitleGroup.addSettingCard(self.softSubtitleCard)
         self.subtitleGroup.addSettingCard(self.videoQualityCard)
+        self.subtitleGroup.addSettingCard(self.videoEncoderCard)
 
         self.saveGroup.addSettingCard(self.savePathCard)
         self.saveGroup.addSettingCard(self.cacheEnabledCard)
@@ -253,6 +277,7 @@ class SettingInterface(ScrollArea):
         self.personalGroup.addSettingCard(self.themeColorCard)
         self.personalGroup.addSettingCard(self.zoomCard)
         self.personalGroup.addSettingCard(self.languageCard)
+        self.personalGroup.addSettingCard(self.shutdownAfterTaskCard)
 
         self.aboutGroup.addSettingCard(self.helpCard)
         self.aboutGroup.addSettingCard(self.feedbackCard)
@@ -439,6 +464,18 @@ class SettingInterface(ScrollArea):
         )
         self.transcribeModelCard.comboBox.setMinimumWidth(150)
 
+        # 本地扩展：时间轴对轴
+        self.timelineAlignCard = SwitchSettingCard(
+            FIF.STOP_WATCH,
+            self.tr("时间轴对轴"),
+            self.tr(
+                "开启后字幕起止自动吸附到真实语音边界，"
+                "修复开头字幕提前出现、结尾拖长尾"
+            ),
+            cfg.timeline_align,
+            self.transcribeGroup,
+        )
+
         # API Base URL
         self.whisperApiBaseCard = LineEditSettingCard(
             cfg.whisper_api_base,
@@ -597,6 +634,7 @@ class SettingInterface(ScrollArea):
 
         # 添加转录配置卡片
         self.transcribeGroup.addSettingCard(self.transcribeModelCard)
+        self.transcribeGroup.addSettingCard(self.timelineAlignCard)
         # 添加 Whisper API 配置卡片
         self.transcribeGroup.addSettingCard(self.whisperApiBaseCard)
         self.transcribeGroup.addSettingCard(self.whisperApiKeyCard)

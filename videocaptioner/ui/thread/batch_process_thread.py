@@ -11,6 +11,8 @@ from videocaptioner.core.entities import (
     TranscribeTask,
 )
 from videocaptioner.core.utils.logger import setup_logger
+from videocaptioner.core.utils.platform_utils import schedule_shutdown
+from videocaptioner.ui.common.config import cfg
 from videocaptioner.ui.task_factory import TaskFactory
 from videocaptioner.ui.thread.subtitle_thread import SubtitleThread
 from videocaptioner.ui.thread.transcript_thread import TranscriptThread
@@ -43,6 +45,7 @@ class BatchProcessThread(QThread):
         self.is_running = False
         self.factory = TaskFactory()
         self.threads = []  # 保存所有创建的线程
+        self._shutdown_done = False  # 本地扩展：避免重复预约关机
 
     def add_task(self, task: BatchTask):
         self.task_queue.put(task)
@@ -66,9 +69,28 @@ class BatchProcessThread(QThread):
                     task = self.task_queue.get_nowait()
                     self._process_task(task)
                 except queue.Empty:
+                    self._maybe_shutdown_when_drained()
                     time.sleep(0.1)  # 避免CPU过度使用
             else:
                 time.sleep(0.1)
+
+    def _maybe_shutdown_when_drained(self):
+        """本地扩展：队列排空且无运行中任务时，按配置预约关机。"""
+        if self._shutdown_done or self.task_queue.qsize() > 0:
+            return
+        if any(
+            t.status == BatchTaskStatus.RUNNING for t in self.current_tasks.values()
+        ):
+            return
+        if not any(
+            t.status in (BatchTaskStatus.COMPLETED, BatchTaskStatus.FAILED)
+            for t in self.current_tasks.values()
+        ):
+            return
+        self._shutdown_done = True
+        if cfg.shutdown_after_task.value:
+            logger.info("全部任务完成，按配置预约关机")
+            schedule_shutdown(60)
 
     def _process_task(self, batch_task: BatchTask):
         try:

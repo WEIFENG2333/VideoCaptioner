@@ -14,6 +14,14 @@ YEAR = 2026
 APP_NAME = "VideoCaptioner"
 AUTHOR = "Weifeng"
 
+# 本地扩展：回环地址不走系统代理。
+# Windows 上 httpx(trust_env=True) 会从注册表读系统代理（如 Clash），
+# 导致发往本机 LLM 服务的请求被代理转发后返回 502；NO_PROXY 兜底豁免。
+for _var in ("NO_PROXY", "no_proxy"):
+    _val = os.environ.get(_var, "")
+    if "127.0.0.1" not in _val:
+        os.environ[_var] = (_val + ",localhost,127.0.0.1,::1").strip(",")
+
 HELP_URL = "https://github.com/WEIFENG2333/VideoCaptioner"
 GITHUB_REPO_URL = "https://github.com/WEIFENG2333/VideoCaptioner"
 RELEASE_URL = "https://github.com/WEIFENG2333/VideoCaptioner/releases/latest"
@@ -65,6 +73,12 @@ else:
 
 BUNDLED_BIN_PATH = RESOURCE_PATH / "bin"
 
+# Vulkan/HIP 加速版 whisper.cpp 放单独目录（AMD/Intel 核显可用），
+# 与默认目录并存，避免 whisper.dll 与 DirectCompute 版冲突
+WHISPER_VULKAN_PATH = BIN_PATH / "whisper-cpp-vulkan"
+# 打包内置的那份（随 _MEIPASS 释放），用户目录那份优先
+BUNDLED_WHISPER_VULKAN_PATH = RESOURCE_PATH / "bin" / "whisper-cpp-vulkan"
+
 LOG_PATH = APPDATA_PATH / "logs"
 LLM_LOG_FILE = LOG_PATH / "llm_requests.jsonl"
 SETTINGS_PATH = APPDATA_PATH / "settings.json"
@@ -100,7 +114,7 @@ if not _IS_DEV:
 
 # Add bin paths to PATH. User-downloaded binaries take precedence over bundled
 # tools, while packaged ffmpeg/ffprobe still work out of the box.
-for _path in [FASTER_WHISPER_PATH, BIN_PATH, BUNDLED_BIN_PATH]:
+for _path in [WHISPER_VULKAN_PATH, FASTER_WHISPER_PATH, BIN_PATH, BUNDLED_BIN_PATH]:
     if _path.exists():
         os.environ["PATH"] = str(_path) + os.pathsep + os.environ["PATH"]
 

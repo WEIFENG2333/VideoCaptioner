@@ -273,6 +273,7 @@ def render_rounded_video(
     layout: SubtitleLayoutEnum = SubtitleLayoutEnum.ONLY_ORIGINAL,
     crf: int = 23,
     preset: str = "medium",
+    encoder_prefer: str = "auto",
     progress_callback: Optional[Callable] = None,
     reference_height: int = 720,
 ) -> None:
@@ -374,6 +375,17 @@ def render_rounded_video(
         # 步骤2: 分批overlay到视频 (30-100%)
         logger.debug("Overlaying subtitle batches onto video")
         BATCH_SIZE = 50
+
+        # 本地修改版移植：最后一批用硬件编码（AMF/NVENC/QSV），中间批保持 libx264 无损
+        hw_choice = None
+        if Path(output_path).suffix.lower() != ".webm":
+            from ..utils.video_encoder import select_encoder
+
+            hw_choice = select_encoder(
+                prefer=encoder_prefer,
+                preset=preset,
+                output_suffix=Path(output_path).suffix,
+            )
         current_video = video_path
         total_batches = (len(subtitle_frames) + BATCH_SIZE - 1) // BATCH_SIZE
 
@@ -407,30 +419,47 @@ def render_rounded_video(
             logger.debug(f"Processing batch {batch_idx + 1}/{total_batches}（{len(batch_frames)}个字幕）")
             # 构建 ffmpeg Command
             # -t 参数强制保持原视频时长，防止因 overlay ended而截断视频
-            cmd = [
-                "ffmpeg",
-                "-y",
-                *input_args,
-                "-filter_complex",
-                filter_complex,
-                "-map",
-                final_output,
-                "-map",
-                "0:a?",
-                "-t",
-                str(video_duration),  # 强制保持原视频时长
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast" if not is_last_batch else preset,
-                "-crf",
-                "0" if not is_last_batch else str(crf),
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "copy",
-                str(batch_output),
-            ]
+            use_hw = (
+                is_last_batch
+                and hw_choice is not None
+                and hw_choice.is_hardware
+            )
+
+            def _build_cmd(hw: bool) -> list:
+                c = [
+                    "ffmpeg",
+                    "-y",
+                    *input_args,
+                    "-filter_complex",
+                    filter_complex,
+                    "-map",
+                    final_output,
+                    "-map",
+                    "0:a?",
+                    "-t",
+                    str(video_duration),  # 强制保持原视频时长
+                    "-c:a",
+                    "copy",
+                ]
+                if hw:
+                    c.extend(list(hw_choice.args))
+                else:
+                    c.extend(
+                        [
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "ultrafast" if not is_last_batch else preset,
+                            "-crf",
+                            "0" if not is_last_batch else str(crf),
+                            "-pix_fmt",
+                            "yuv420p",
+                        ]
+                    )
+                c.append(str(batch_output))
+                return c
+
+            cmd = _build_cmd(use_hw)
 
             if batch_idx == 0 or is_last_batch:
                 cmd_str = subprocess.list2cmdline(cmd)
@@ -446,6 +475,22 @@ def render_rounded_video(
                     getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
                 ),
             )
+
+            if result.returncode != 0 and use_hw:
+                logger.warning("硬件编码失败，回退 libx264 重试最后一批")
+                cmd = _build_cmd(False)
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=(
+                        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                        if os.name == "nt"
+                        else 0
+                    ),
+                )
 
             if result.returncode != 0:
                 logger.error(f"批次 {batch_idx + 1} 失败: {result.stderr}")

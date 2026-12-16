@@ -121,6 +121,10 @@ class TranscribeModelEnum(Enum):
     WHISPER_API = "Whisper [API] ✨"
     FASTER_WHISPER = "FasterWhisper ✨"
     WHISPER_CPP = "WhisperCpp"
+    # 本地扩展：云端 ASR 与本地开源模型引擎
+    ALIYUN = "阿里百炼 [API]"
+    TENCENT = "腾讯云语音 [API]"
+    SHERPA_ONNX = "本地开源模型"
 
 
 class TranslatorServiceEnum(Enum):
@@ -336,6 +340,8 @@ class WhisperModelEnum(Enum):
     MEDIUM = "medium"
     LARGE_V1 = "large-v1"
     LARGE_V2 = "large-v2"
+    LARGE_V3 = "large-v3"
+    LARGE_V3_TURBO = "large-v3-turbo"
 
 
 class FasterWhisperModelEnum(Enum):
@@ -557,6 +563,11 @@ class TranscribeConfig:
     output_format: Optional[TranscribeOutputFormatEnum] = None
     # Whisper Cpp 配置
     whisper_model: Optional[WhisperModelEnum] = None
+    # 本地修改版移植：显卡加速设备（AMD/NVIDIA/CPU）+ 多语言混合识别
+    whisper_cpp_device: str = "AMD"
+    whisper_cpp_multilingual: bool = False
+    whisper_cpp_program: Optional[str] = None
+    whisper_cpp_model_dir: Optional[str] = None
     # Whisper API 配置
     whisper_api_key: Optional[str] = None
     whisper_api_base: Optional[str] = None
@@ -573,6 +584,18 @@ class TranscribeConfig:
     faster_whisper_ff_mdx_kim2: bool = False
     faster_whisper_one_word: bool = True
     faster_whisper_prompt: Optional[str] = None
+    # 本地扩展：阿里百炼 DashScope API Key
+    aliyun_api_key: str = ""
+    # 本地扩展：腾讯云语音识别密钥
+    tencent_secret_id: str = ""
+    tencent_secret_key: str = ""
+    tencent_appid: str = ""
+    # 本地扩展：sherpa-onnx 本地开源模型（sensevoice/paraformer/qwen3-asr）
+    sherpa_model_type: str = "sensevoice"
+    sherpa_model_dir: str = ""
+    sherpa_device: str = "cpu"
+    # 本地扩展：时间轴对轴（字幕起止吸附到真实语音边界）
+    timeline_align: bool = True
 
     def _mask_key(self, key: Optional[str]) -> str:
         """Mask sensitive key for display"""
@@ -702,6 +725,8 @@ class SynthesisConfig:
     # 字幕样式配置
     ass_style: str = ""  # ASS 样式字符串
     rounded_style: Optional[dict] = None  # 圆角背景样式配置
+    # 本地修改版移植：硬字幕编码 auto=硬件加速(AMF/NVENC/QSV) cpu=libx264
+    video_encoder: str = "auto"
 
     def print_config(self) -> str:
         """Print video synthesis configuration"""

@@ -2,10 +2,11 @@
 
 from typing import Literal, Optional
 
+import httpx
 import openai
 
 from videocaptioner.config import ASSETS_PATH
-from videocaptioner.core.llm.client import normalize_base_url
+from videocaptioner.core.llm.client import is_local_base_url, normalize_base_url
 
 # 测试音频文件路径
 TEST_AUDIO_PATH = ASSETS_PATH / "en.mp3"
@@ -32,10 +33,17 @@ def check_whisper_connection(
         if not TEST_AUDIO_PATH.exists():
             return False, f"Test audio file not found: {TEST_AUDIO_PATH}"
 
-        # 创建 OpenAI 客户端
+        # 创建 OpenAI 客户端（本地地址不走系统代理）
         base_url = normalize_base_url(base_url)
         api_key = api_key.strip()
-        client = openai.OpenAI(base_url=base_url, api_key=api_key, timeout=60)
+        client = openai.OpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=60,
+            http_client=httpx.Client(
+                trust_env=not is_local_base_url(base_url), timeout=60
+            ),
+        )
 
         # Reading音频文件
         with open(TEST_AUDIO_PATH, "rb") as audio_file:

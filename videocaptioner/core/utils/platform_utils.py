@@ -146,6 +146,34 @@ def get_available_transcribe_models() -> list[TranscribeModelEnum]:
     return all_models
 
 
+def schedule_shutdown(delay_sec: int = 60) -> bool:
+    """预约系统关机（本地扩展）。
+
+    Windows 调用 shutdown.exe，delay_sec 秒后关机，可用 shutdown /a 取消；
+    其他平台暂不支持。返回是否已下发命令。
+    """
+    if platform.system() != "Windows":
+        return False
+    try:
+        subprocess.run(
+            [
+                "shutdown",
+                "/s",
+                "/t",
+                str(delay_sec),
+                "/c",
+                "VideoCaptioner: 任务完成，即将关机（可用 shutdown /a 取消）",
+            ],
+            capture_output=True,
+            timeout=10,
+            creationflags=0x08000000,  # CREATE_NO_WINDOW
+        )
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("预约关机失败: %s", e)
+        return False
+
+
 def is_model_available(model: TranscribeModelEnum) -> bool:
     """
     检查指定模型是否在当前平台可用

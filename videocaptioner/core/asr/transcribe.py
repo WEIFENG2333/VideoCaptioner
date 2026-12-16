@@ -1,11 +1,18 @@
+from videocaptioner.core.asr import audio_chunker
+from videocaptioner.core.asr.aliyun_asr import AliyunASR
 from videocaptioner.core.asr.asr_data import ASRData
 from videocaptioner.core.asr.bcut import BcutASR
 from videocaptioner.core.asr.chunked_asr import ChunkedASR
 from videocaptioner.core.asr.faster_whisper import FasterWhisperASR
 from videocaptioner.core.asr.jianying import JianYingASR
+from videocaptioner.core.asr.sherpa_onnx import SherpaOnnxASR
+from videocaptioner.core.asr.tencent_asr import TencentASR
 from videocaptioner.core.asr.whisper_api import WhisperAPI
 from videocaptioner.core.asr.whisper_cpp import WhisperCppASR
 from videocaptioner.core.entities import TranscribeConfig, TranscribeModelEnum
+from videocaptioner.core.utils.logger import setup_logger
+
+logger = setup_logger("transcribe")
 
 
 def transcribe(audio_path: str, config: TranscribeConfig, callback=None) -> ASRData:
@@ -39,6 +46,16 @@ def transcribe(audio_path: str, config: TranscribeConfig, callback=None) -> ASRD
     if not config.need_word_time_stamp:
         asr_data.optimize_timing()
 
+    # 本地扩展：时间轴对轴——把字幕起止吸附到真实语音边界
+    # （修复"开头字幕提前出现干等对话"和"讲完字幕拖长尾"）
+    if getattr(config, "timeline_align", True):
+        try:
+            silences = audio_chunker.detect_silences(audio_path)
+            snapped = audio_chunker.snap_segments_to_speech(asr_data, silences)
+            asr_data = ASRData(snapped)  # snap 返回 list，需包回 ASRData
+        except Exception as e:  # noqa: BLE001
+            logger.warning("时间轴对轴失败，使用原始时间轴: %s", e)
+
     return asr_data
 
 
@@ -69,8 +86,64 @@ def _create_asr_instance(audio_path: str, config: TranscribeConfig) -> ChunkedAS
     elif model_type == TranscribeModelEnum.FASTER_WHISPER:
         return _create_faster_whisper_asr(audio_path, config)
 
+    elif model_type == TranscribeModelEnum.ALIYUN:
+        return _create_aliyun_asr(audio_path, config)
+
+    elif model_type == TranscribeModelEnum.TENCENT:
+        return _create_tencent_asr(audio_path, config)
+
+    elif model_type == TranscribeModelEnum.SHERPA_ONNX:
+        return _create_sherpa_onnx_asr(audio_path, config)
+
     else:
         raise ValueError(f"Invalid transcription model: {model_type}")
+
+
+def _create_aliyun_asr(audio_path: str, config: TranscribeConfig) -> ChunkedASR:
+    """Create Aliyun DashScope ASR instance (local file temp-upload + async transcription)."""
+    asr_kwargs = {
+        "use_cache": True,
+        "need_word_time_stamp": config.need_word_time_stamp,
+        "api_key": config.aliyun_api_key or "",
+        "language": config.transcribe_language or "",
+    }
+    return ChunkedASR(
+        asr_class=AliyunASR, audio_path=audio_path, asr_kwargs=asr_kwargs
+    )
+
+
+def _create_tencent_asr(audio_path: str, config: TranscribeConfig) -> ChunkedASR:
+    """Create Tencent Cloud ASR instance (flash edition, local direct upload)."""
+    asr_kwargs = {
+        "use_cache": True,
+        "need_word_time_stamp": config.need_word_time_stamp,
+        "secret_id": config.tencent_secret_id or "",
+        "secret_key": config.tencent_secret_key or "",
+        "appid": config.tencent_appid or "",
+    }
+    return ChunkedASR(
+        asr_class=TencentASR, audio_path=audio_path, asr_kwargs=asr_kwargs
+    )
+
+
+def _create_sherpa_onnx_asr(audio_path: str, config: TranscribeConfig) -> ChunkedASR:
+    """Create local sherpa-onnx ASR instance (SenseVoice/Paraformer/Qwen3-ASR)."""
+    asr_kwargs = {
+        "use_cache": True,
+        "need_word_time_stamp": config.need_word_time_stamp,
+        "model_type": config.sherpa_model_type or "sensevoice",
+        "model_dir": config.sherpa_model_dir or "",
+        "language": config.transcribe_language or "",
+        # 本地扩展：cpu / cuda（NVIDIA），不可用时自动回退 CPU
+        "device": getattr(config, "sherpa_device", "cpu"),
+    }
+    return ChunkedASR(
+        asr_class=SherpaOnnxASR,
+        audio_path=audio_path,
+        asr_kwargs=asr_kwargs,
+        chunk_concurrency=1,
+        chunk_length=60 * 20,
+    )
 
 
 def _create_jianying_asr(audio_path: str, config: TranscribeConfig) -> ChunkedASR:
@@ -100,6 +173,11 @@ def _create_whisper_cpp_asr(audio_path: str, config: TranscribeConfig) -> Chunke
         "need_word_time_stamp": config.need_word_time_stamp,
         "language": config.transcribe_language,
         "whisper_model": config.whisper_model.value if config.whisper_model else None,
+        # 本地修改版移植：显卡加速（AMD/NVIDIA/CPU）+ 多语言混合识别
+        "device": getattr(config, "whisper_cpp_device", "AMD"),
+        "multilingual": getattr(config, "whisper_cpp_multilingual", False),
+        "program": getattr(config, "whisper_cpp_program", None),
+        "model_dir": getattr(config, "whisper_cpp_model_dir", None),
     }
     return ChunkedASR(
         asr_class=WhisperCppASR,

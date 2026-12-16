@@ -162,6 +162,14 @@ class Config(QConfig):
         OptionsValidator(TranscribeLanguageEnum),
         EnumSerializer(TranscribeLanguageEnum),
     )
+    # 本地扩展：全部任务完成后自动关机
+    shutdown_after_task = ConfigItem(
+        "Task", "ShutdownAfterTask", False, BoolValidator()
+    )
+    # 本地扩展：时间轴对轴（字幕起止吸附到真实语音边界）
+    timeline_align = ConfigItem(
+        "Transcribe", "TimelineAlign", True, BoolValidator()
+    )
 
     # ------------------- Whisper Cpp 配置 -------------------
     whisper_model = OptionsConfigItem(
@@ -170,6 +178,39 @@ class Config(QConfig):
         WhisperModelEnum.TINY,
         OptionsValidator(WhisperModelEnum),
         EnumSerializer(WhisperModelEnum),
+    )
+    # 本地修改版移植：运行设备直接写厂商标识，不再用 -1/0 索引
+    whisper_cpp_device = OptionsConfigItem(
+        "WhisperCpp",
+        "Device",
+        "AMD",
+        OptionsValidator(["AMD", "NVIDIA", "CPU"]),
+    )
+    # 一个视频里中/英/日/俄混说：按静音分段，每段单独检测语言
+    whisper_cpp_multilingual = ConfigItem(
+        "WhisperCpp", "Multilingual", True, BoolValidator()
+    )
+    whisper_cpp_program = ConfigItem("WhisperCpp", "Program", "")
+    whisper_cpp_model_dir = ConfigItem("WhisperCpp", "ModelDir", "")
+
+    # ------------------- 本地扩展引擎配置 -------------------
+    # 阿里百炼 DashScope
+    aliyun_api_key = ConfigItem("AliyunASR", "ApiKey", "")
+    # 腾讯云语音识别
+    tencent_secret_id = ConfigItem("TencentASR", "SecretId", "")
+    tencent_secret_key = ConfigItem("TencentASR", "SecretKey", "")
+    tencent_appid = ConfigItem("TencentASR", "AppId", "")
+    # sherpa-onnx 本地开源模型
+    sherpa_model_type = OptionsConfigItem(
+        "SherpaOnnx",
+        "ModelType",
+        "sensevoice",
+        OptionsValidator(["sensevoice", "paraformer", "qwen3-asr"]),
+    )
+    sherpa_model_dir = ConfigItem("SherpaOnnx", "ModelDir", "")
+    # 本地模型推理设备：cuda = NVIDIA GPU；不可用时自动回退 cpu
+    sherpa_device = OptionsConfigItem(
+        "SherpaOnnx", "Device", "cpu", OptionsValidator(["cpu", "cuda"])
     )
 
     # ------------------- Faster Whisper 配置 -------------------
@@ -250,6 +291,13 @@ class Config(QConfig):
         EnumSerializer(VideoQualityEnum),
     )
     use_subtitle_style = ConfigItem("Video", "UseSubtitleStyle", False, BoolValidator())
+    # auto = 检测到 AMD/NVIDIA/Intel 显卡时用硬件编码（AMF/NVENC/QSV）；cpu = 始终 libx264
+    video_encoder = OptionsConfigItem(
+        "Video",
+        "VideoEncoder",
+        "auto",
+        OptionsValidator(["auto", "cpu"]),
+    )
 
     # ------------------- 字幕样式配置 -------------------
     subtitle_style_name = ConfigItem("SubtitleStyle", "StyleName", "default")

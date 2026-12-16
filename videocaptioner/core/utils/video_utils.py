@@ -188,6 +188,7 @@ def add_subtitles(
     ] = "medium",
     vcodec: str = "libx264",
     soft_subtitle: bool = False,
+    encoder_prefer: str = "auto",
     progress_callback: Optional[Callable] = None,
 ) -> None:
     assert Path(input_file).is_file(), "输入文件不存在"
@@ -264,30 +265,57 @@ def add_subtitles(
                 vcodec = "libvpx-vp9"
                 logger.debug("WebM format, using libvpx-vp9")
 
-            # 检查CUDA是否可用
-            use_cuda = check_cuda_available()
+            # 本地修改版移植：硬件编码选择（AMF/NVENC/QSV），失败自动回退 libx264
+            encoder_choice = None
+            if vcodec == "libx264":
+                from .video_encoder import select_encoder
+
+                encoder_choice = select_encoder(
+                    prefer=encoder_prefer,
+                    preset=preset,
+                    output_suffix=Path(output).suffix,
+                )
+
             cmd = ["ffmpeg"]
-            if use_cuda:
-                logger.debug("Using CUDA acceleration")
-                cmd.extend(["-hwaccel", "cuda"])
-            cmd.extend(
-                [
-                    "-i",
-                    input_file,
-                    "-acodec",
-                    "copy",
-                    "-vcodec",
-                    vcodec,
-                    "-crf",
-                    str(crf),
-                    "-preset",
-                    preset,
-                    "-vf",
-                    vf,
-                    "-y",
-                    output,
-                ]
-            )
+            if encoder_choice is not None and encoder_choice.is_hardware:
+                logger.debug("Using hardware encoder: %s", encoder_choice.name)
+                cmd.extend(
+                    [
+                        "-i",
+                        input_file,
+                        "-acodec",
+                        "copy",
+                        *encoder_choice.args,
+                        "-vf",
+                        vf,
+                        "-y",
+                        output,
+                    ]
+                )
+            else:
+                # 检查CUDA是否可用
+                use_cuda = check_cuda_available()
+                if use_cuda:
+                    logger.debug("Using CUDA acceleration")
+                    cmd.extend(["-hwaccel", "cuda"])
+                cmd.extend(
+                    [
+                        "-i",
+                        input_file,
+                        "-acodec",
+                        "copy",
+                        "-vcodec",
+                        vcodec,
+                        "-crf",
+                        str(crf),
+                        "-preset",
+                        preset,
+                        "-vf",
+                        vf,
+                        "-y",
+                        output,
+                    ]
+                )
 
             cmd_str = subprocess.list2cmdline(cmd)
             logger.debug(f"FFmpeg hard subtitle cmd: {cmd_str}")
@@ -346,6 +374,25 @@ def add_subtitles(
 
                 # 检查进程的Return code
                 return_code = process.wait()
+                if (
+                    return_code != 0
+                    and encoder_choice is not None
+                    and encoder_choice.is_hardware
+                ):
+                    logger.warning(
+                        "硬件编码失败 (exit %s)，回退 libx264 重试", return_code
+                    )
+                    return add_subtitles(
+                        input_file,
+                        subtitle_file,
+                        output,
+                        crf=crf,
+                        preset=preset,
+                        vcodec=vcodec,
+                        soft_subtitle=soft_subtitle,
+                        progress_callback=progress_callback,
+                        encoder_prefer="cpu",
+                    )
                 if return_code != 0:
                     error_info = process.stderr.read()
                     logger.error("FFmpeg hard subtitle failed")
@@ -535,6 +582,7 @@ def add_subtitles_with_style(
     rounded_style: Optional[dict] = None,
     crf: int = 23,
     preset: PresetType = "medium",
+    encoder_prefer: str = "auto",
     progress_callback: Optional[Callable] = None,
 ) -> None:
     """
@@ -563,6 +611,7 @@ def add_subtitles_with_style(
             layout=subtitle_layout,
             crf=crf,
             preset=preset,
+            encoder_prefer=encoder_prefer,
             progress_callback=progress_callback,
         )
     else:
@@ -575,5 +624,6 @@ def add_subtitles_with_style(
             layout=subtitle_layout,
             crf=crf,
             preset=preset,
+            encoder_prefer=encoder_prefer,
             progress_callback=progress_callback,
         )
