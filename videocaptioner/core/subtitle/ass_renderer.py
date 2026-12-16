@@ -249,6 +249,7 @@ def render_ass_video(
     layout: SubtitleLayoutEnum,
     crf: int = 23,
     preset: str = "medium",
+    encoder_prefer: str = "auto",
     progress_callback: Optional[Callable] = None,
     reference_height: int = 720,
 ) -> None:
@@ -275,6 +276,7 @@ def render_ass_video(
 
     # 根据视频高度自动缩放样式
     scale_factor = height / reference_height
+    _original_style_str = style_str  # 硬件编码失败重试时用，避免重复缩放
     style_str = _scale_ass_style(style_str, scale_factor)
 
     # 生成临时 ASS 文件（传入实际视频分辨率）
@@ -311,31 +313,57 @@ def render_ass_video(
         # 统一使用 ass 滤镜
         vf = f"ass='{subtitle_path_escaped}':fontsdir='{fonts_dir_escaped}'"
 
-        # 检查 CUDA 是否可用
-        use_cuda = _check_cuda_available()
-        cmd = ["ffmpeg"]
-        if use_cuda:
-            logger.debug("Using CUDA acceleration")
-            cmd.extend(["-hwaccel", "cuda"])
+        # 本地修改版移植：硬件编码选择（AMF/NVENC/QSV），失败自动回退 libx264
+        encoder_choice = None
+        if vcodec == "libx264":
+            from ..utils.video_encoder import select_encoder
 
-        cmd.extend(
-            [
-                "-i",
-                video_path,
-                "-acodec",
-                "copy",
-                "-vcodec",
-                vcodec,
-                "-crf",
-                str(crf),
-                "-preset",
-                preset,
-                "-vf",
-                vf,
-                "-y",
-                output_path,
-            ]
-        )
+            encoder_choice = select_encoder(
+                prefer=encoder_prefer,
+                preset=preset,
+                output_suffix=Path(output_path).suffix,
+            )
+
+        cmd = ["ffmpeg"]
+        if encoder_choice is not None and encoder_choice.is_hardware:
+            logger.debug("Using hardware encoder: %s", encoder_choice.name)
+            cmd.extend(
+                [
+                    "-i",
+                    video_path,
+                    "-acodec",
+                    "copy",
+                    *encoder_choice.args,
+                    "-vf",
+                    vf,
+                    "-y",
+                    output_path,
+                ]
+            )
+        else:
+            # 检查 CUDA 是否可用
+            use_cuda = _check_cuda_available()
+            if use_cuda:
+                logger.debug("Using CUDA acceleration")
+                cmd.extend(["-hwaccel", "cuda"])
+            cmd.extend(
+                [
+                    "-i",
+                    video_path,
+                    "-acodec",
+                    "copy",
+                    "-vcodec",
+                    vcodec,
+                    "-crf",
+                    str(crf),
+                    "-preset",
+                    preset,
+                    "-vf",
+                    vf,
+                    "-y",
+                    output_path,
+                ]
+            )
 
         cmd_str = subprocess.list2cmdline(cmd)
         logger.debug(f"FFmpeg ASS render cmd: {cmd_str}")
@@ -393,6 +421,26 @@ def render_ass_video(
 
             # 检查Return code
             return_code = process.wait()
+            if (
+                return_code != 0
+                and encoder_choice is not None
+                and encoder_choice.is_hardware
+            ):
+                logger.warning(
+                    "硬件编码失败 (exit %s)，回退 libx264 重试", return_code
+                )
+                return render_ass_video(
+                    video_path,
+                    asr_data,
+                    output_path,
+                    _original_style_str,
+                    layout,
+                    crf=crf,
+                    preset=preset,
+                    encoder_prefer="cpu",
+                    progress_callback=progress_callback,
+                    reference_height=reference_height,
+                )
             if return_code != 0:
                 error_info = process.stderr.read()
                 logger.error("FFmpeg ASS rendering failed")

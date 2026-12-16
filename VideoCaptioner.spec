@@ -56,6 +56,9 @@ hiddenimports = [
     "PIL.ImageFont",
     "fontTools",
     "fontTools.ttLib",
+    # 本地扩展：sherpa-onnx 引擎内延迟导入，需显式声明
+    "sherpa_onnx",
+    "onnxruntime",
 ]
 hiddenimports += collect_submodules("qfluentwidgets")
 
@@ -95,11 +98,12 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="VideoCaptioner",
+    icon=str(ROOT / "assets" / "app.ico"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

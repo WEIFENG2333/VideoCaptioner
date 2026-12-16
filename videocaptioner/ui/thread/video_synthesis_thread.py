@@ -76,6 +76,7 @@ class VideoSynthesisThread(QThread):
                         crf=crf,
                         preset=preset,
                         soft_subtitle=True,
+                        encoder_prefer=config.video_encoder,
                         progress_callback=self.progress_callback,
                     )
                 finally:
@@ -93,6 +94,7 @@ class VideoSynthesisThread(QThread):
                     rounded_style=config.rounded_style,
                     crf=crf,
                     preset=preset,
+                    encoder_prefer=config.video_encoder,
                     progress_callback=self.progress_callback,
                 )
 

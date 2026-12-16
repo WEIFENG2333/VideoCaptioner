@@ -64,6 +64,22 @@ class FasterWhisperASR(BaseASR):
         self.need_word_time_stamp = need_word_time_stamp
         self.language = language
         self.device = device
+
+        # 本地修复：Faster-Whisper-XXL 的 GPU 版只有 CUDA（NVIDIA）构建，
+        # Windows 下没有 AMD/ROCm 版；检测不到 NVIDIA 显卡时自动回退 CPU，
+        # 避免 AMD 机器上选 cuda 直接报错。
+        if self.device == "cuda":
+            try:
+                from .backends import gpu_vendors
+
+                vendors = gpu_vendors()
+            except Exception:  # noqa: BLE001
+                vendors = {"nvidia"}
+            if "nvidia" not in vendors:
+                logger.warning(
+                    "FasterWhisper GPU 版仅支持 NVIDIA CUDA，未检测到 NVIDIA 显卡，回退 CPU"
+                )
+                self.device = "cpu"
         self.output_dir = output_dir
         self.output_format = output_format
 

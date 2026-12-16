@@ -52,7 +52,12 @@ class VersionChecker(QObject):
             #     },
             # }
 
-            self.latest_version = data.get("latest_version", self.current_version)
+            # 本地修复：服务器实际返回的字段是 "version"（如 "v1.3.3"），
+            # 上游代码却读 "latest_version"，读不到就回退成本地版本号，
+            # 导致永远判定"已是最新版"并弹出服务器里的旧公告（1.3.3 文案）。
+            self.latest_version = data.get(
+                "latest_version"
+            ) or data.get("version", self.current_version)
             self.update_required = data.get("update_required", False)
             self.update_info = data.get("update_info", "")
             self.download_url = data.get("download_url", "")

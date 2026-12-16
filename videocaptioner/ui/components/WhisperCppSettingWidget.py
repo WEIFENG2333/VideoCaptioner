@@ -21,6 +21,7 @@ from qfluentwidgets import (
     SettingCardGroup,
     SingleDirectionScrollArea,
     SubtitleLabel,
+    SwitchSettingCard,
     TableItemDelegate,
     TableWidget,
 )
@@ -37,6 +38,16 @@ from videocaptioner.ui.common.config import cfg
 from videocaptioner.ui.thread.file_download_thread import FileDownloadThread
 
 logger = setup_logger("whisper_download")
+
+
+def _whisper_model_file_exists(model_value: str) -> bool:
+    """模型文件可能在默认 MODEL_PATH，也可能在用户配置的自定义模型目录。"""
+    import os
+
+    if (MODEL_PATH / model_value).exists():
+        return True
+    custom = cfg.whisper_cpp_model_dir.value.strip()
+    return bool(custom) and os.path.exists(os.path.join(custom, model_value))
 
 # 使用阿里云镜像定义模型配置
 # https://www.modelscope.cn/models/cjc1887415157/whisper.cpp/resolve/master/ggml-tiny.bin
@@ -92,14 +103,23 @@ WHISPER_CPP_MODELS = [
         "mirrorLink": "https://www.modelscope.cn/models/cjc1887415157/whisper.cpp/resolve/master/ggml-large-v2.bin",
         "sha": "0f4c8e34f21cf1a914c59d8b3ce882345ad349d6",
     },
-    # {
-    #     "label": "Large(v3)",
-    #     "value": "ggml-large-v3.bin",
-    #     "size": "3.09 GB",
-    #     "downloadLink": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
-    #     "mirrorLink": "https://www.modelscope.cn/models/cjc1887415157/whisper.cpp/resolve/master/ggml-large-v3.bin",
-    #     "sha": "ad82bf6a9043ceed055076d0fd39f5f186ff8062"
-    # },
+    {
+        # label 用小写连字符形式，才能和 WhisperModelEnum 的值对上
+        "label": "large-v3",
+        "value": "ggml-large-v3.bin",
+        "size": "3.09 GB",
+        "downloadLink": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
+        "mirrorLink": "https://www.modelscope.cn/models/cjc1887415157/whisper.cpp/resolve/master/ggml-large-v3.bin",
+        "sha": "ad82bf6a9043ceed055076d0fd39f5f186ff8062",
+    },
+    {
+        "label": "large-v3-turbo",
+        "value": "ggml-large-v3-turbo.bin",
+        "size": "1.51 GB",
+        "downloadLink": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+        "mirrorLink": "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+        "sha": "",
+    },
     # {
     #     "label": "Distil Large(v3)",
     #     "value": "ggml-distil-large-v3.bin",
@@ -441,7 +461,7 @@ class WhisperCppDownloadDialog(MessageBoxBase):
                     }
                     for enum_val in WhisperModelEnum:
                         if enum_val.value in model_map:
-                            if (MODEL_PATH / model_map[enum_val.value]).exists():
+                            if _whisper_model_file_exists(model_map[enum_val.value]):
                                 available.append(enum_val)
 
                     # 重建下拉框
@@ -546,7 +566,7 @@ class WhisperCppSettingWidget(QWidget):
                 model["label"].lower(): model for model in WHISPER_CPP_MODELS
             }
             model_config = model_configs.get(model_text)
-            if model_config and (MODEL_PATH / model_config["value"]).exists():
+            if model_config and _whisper_model_file_exists(model_config["value"]):
                 continue
             self.model_card.comboBox.removeItem(i)
 
@@ -557,6 +577,31 @@ class WhisperCppSettingWidget(QWidget):
             self.tr("源语言"),
             self.tr("音视频中说话的语言，默认根据前30秒自动识别"),
             [language.value for language in TranscribeLanguageEnum],
+            self.setting_group,
+        )
+
+        # 本地修改版移植：运行设备直接写厂商标识，不再用 -1/0 索引
+        self.device_card = ComboBoxSettingCard(
+            cfg.whisper_cpp_device,
+            FIF.IOT,
+            self.tr("运行设备"),
+            self.tr(
+                "AMD：AMD 显卡加速；NVIDIA：英伟达显卡加速；CPU：纯 CPU 识别。"
+                "未检测到对应显卡时自动回退 CPU"
+            ),
+            ["AMD", "NVIDIA", "CPU"],
+            self.setting_group,
+        )
+
+        # 多语言混合识别（一个视频里中/英/日/俄混说）
+        self.multilingual_card = SwitchSettingCard(
+            FIF.LANGUAGE,
+            self.tr("多语言混合识别"),
+            self.tr(
+                "按静音分段、逐段自动检测语言，适合一个视频里同时出现中/英/日/俄。"
+                "开启后忽略上面的「源语言」。"
+            ),
+            cfg.whisper_cpp_multilingual,
             self.setting_group,
         )
 
@@ -576,6 +621,8 @@ class WhisperCppSettingWidget(QWidget):
         # 使用 addSettingCard 添加卡片到组
         self.setting_group.addSettingCard(self.model_card)
         self.setting_group.addSettingCard(self.language_card)
+        self.setting_group.addSettingCard(self.device_card)
+        self.setting_group.addSettingCard(self.multilingual_card)
         self.setting_group.addSettingCard(self.manage_model_card)
 
         # 将设置组添加到容器布局
@@ -585,6 +632,7 @@ class WhisperCppSettingWidget(QWidget):
         # 设置组件最小宽度
         self.model_card.comboBox.setMinimumWidth(200)
         self.language_card.comboBox.setMinimumWidth(200)
+        self.device_card.comboBox.setMinimumWidth(200)
 
         # 设置滚动区域
         self.scrollArea.setWidget(self.container)

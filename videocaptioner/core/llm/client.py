@@ -5,6 +5,7 @@ import threading
 from typing import Any, List, Optional
 from urllib.parse import urlparse, urlunparse
 
+import httpx
 import openai
 from openai import OpenAI
 from tenacity import (
@@ -49,6 +50,24 @@ def normalize_base_url(base_url: str) -> str:
     return normalized
 
 
+def is_local_base_url(base_url: str) -> bool:
+    """判断 API 地址是否指向本机（localhost/回环地址）。"""
+    try:
+        host = (urlparse(base_url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("localhost", "127.0.0.1", "::1", "[::1]")
+
+
+def llm_http_client(base_url: str, **kwargs: Any) -> httpx.Client:
+    """本地地址的 httpx 客户端不信任系统/环境代理。
+
+    Windows 上 httpx(trust_env=True) 会从注册表读系统代理（如 Clash），
+    导致发往本机 LLM 服务的请求被代理转发后返回 502。
+    """
+    return httpx.Client(trust_env=not is_local_base_url(base_url), **kwargs)
+
+
 def get_llm_client() -> OpenAI:
     """Get global LLM client instance (thread-safe singleton)."""
     global _global_client
@@ -68,7 +87,9 @@ def get_llm_client() -> OpenAI:
                 _global_client = OpenAI(
                     base_url=base_url,
                     api_key=api_key,
-                    http_client=create_logging_http_client(),
+                    http_client=create_logging_http_client(
+                        trust_env=not is_local_base_url(base_url)
+                    ),
                 )
 
     return _global_client

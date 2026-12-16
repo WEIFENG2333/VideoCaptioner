@@ -80,13 +80,14 @@ def _on_response(response: httpx.Response) -> None:
 # ==================== 公开 API ====================
 
 
-def create_logging_http_client() -> httpx.Client:
-    """创建带日志记录的 HTTPX 客户端"""
+def create_logging_http_client(trust_env: bool = True) -> httpx.Client:
+    """创建带日志记录的 HTTPX 客户端（本地地址应传 trust_env=False 避开系统代理）"""
     return httpx.Client(
+        trust_env=trust_env,
         event_hooks={
             "request": [_on_request],
             "response": [_on_response],
-        }
+        },
     )
 
 

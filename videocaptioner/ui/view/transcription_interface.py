@@ -403,6 +403,8 @@ class TranscriptionInterface(QWidget):
                 model == TranscribeModelEnum.WHISPER_API
                 or model == TranscribeModelEnum.BIJIAN
                 or model == TranscribeModelEnum.JIANYING
+                or model == TranscribeModelEnum.ALIYUN
+                or model == TranscribeModelEnum.TENCENT
             ):
                 self.model_menu.addActions(
                     [
@@ -477,6 +479,18 @@ class TranscriptionInterface(QWidget):
                 position=InfoBarPosition.BOTTOM,
                 parent=self.parent(),
             )
+        elif cfg.shutdown_after_task.value:
+            # 本地扩展：单文件转录完成后预约关机
+            from videocaptioner.core.utils.platform_utils import schedule_shutdown
+
+            if schedule_shutdown(60):
+                InfoBar.warning(
+                    self.tr("已预约关机"),
+                    self.tr("转录完成，60 秒后关机（终端执行 shutdown /a 可取消）"),
+                    duration=INFOBAR_DURATION_SUCCESS,
+                    position=InfoBarPosition.BOTTOM,
+                    parent=self.parent(),
+                )
 
     def _on_file_select(self):
         """文件选择处理"""

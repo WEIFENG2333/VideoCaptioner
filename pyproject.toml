@@ -39,6 +39,7 @@ dependencies = [
     "psutil>=7.0.0",
     "GPUtil>=1.4.0",
     "edge-tts>=7.2.8",
+    "sherpa-onnx>=2.0.4",
 ]
 
 [project.optional-dependencies]
