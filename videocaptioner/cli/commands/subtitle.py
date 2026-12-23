@@ -52,7 +52,11 @@ def run(args: Namespace, config: dict) -> int:
         output.error(f"Input file not found: {input_path}")
         return EXIT.FILE_NOT_FOUND
 
-    from videocaptioner.cli.validators import validate_subtitle_input
+    from videocaptioner.cli.validators import (
+        resolve_subtitle_stages,
+        skipped_llm_stage_warning,
+        validate_subtitle_input,
+    )
     err = validate_subtitle_input(input_path)
     if err is not None:
         return err
@@ -69,6 +73,13 @@ def run(args: Namespace, config: dict) -> int:
     elif explicitly_wants_translate:
         need_translate = True
     translator_service = get(config, "translate.service", "bing")
+
+    # Free translators work without an LLM. When no LLM API key is configured,
+    # skip the LLM-only stages instead of failing validation.
+    stages = resolve_subtitle_stages(config, translate=need_translate)
+    if stages.skipped_llm:
+        output.warn(skipped_llm_stage_warning(translator_service, stages.skipped_llm))
+    need_optimize, need_split = stages.optimize, stages.split
 
     # Validate AFTER resolving the actual need_translate / need_optimize state
     needs_llm = need_optimize or (need_translate and translator_service == "llm")

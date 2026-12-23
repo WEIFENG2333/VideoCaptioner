@@ -69,6 +69,8 @@ videocaptioner transcribe <文件> [选项]
 
 默认开启优化和断句，翻译默认关闭。指定 `--translator` 或 `--target-language` 自动开启翻译。
 
+优化和断句仅支持 LLM。使用免费翻译（`bing` / `google`）且未配置 LLM API Key 时，会自动跳过这两步并给出提示，翻译仍可正常完成；配置 `llm.api_key` 后自动恢复。仅做优化或使用 `--translator llm` 时仍需要 LLM API Key。
+
 ```bash
 videocaptioner subtitle <字幕文件> [选项]
 ```
