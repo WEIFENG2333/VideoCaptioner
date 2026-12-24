@@ -6,6 +6,7 @@ from pathlib import Path
 from videocaptioner.cli import exit_codes as EXIT
 from videocaptioner.cli import output
 from videocaptioner.cli.config import get
+from videocaptioner.cli.validators import resolve_subtitle_stages
 
 
 def run(args: Namespace, config: dict) -> int:
@@ -47,8 +48,29 @@ def run(args: Namespace, config: dict) -> int:
         if not quiet:
             output.info("Audio file detected, skipping video synthesis")
 
+    # Free translators work without an LLM. When no LLM API key is configured,
+    # resolve the effective stages first so validation and execution both skip
+    # the LLM-only stages.
+    stages = resolve_subtitle_stages(config, translate=not no_translate)
+    if stages.skipped_llm:
+        # Pass the effective stages on to the nested subtitle command without
+        # mutating the caller's config (avoids a second warning there).
+        config = {
+            **config,
+            "subtitle": {
+                **config.get("subtitle", {}),
+                "optimize": stages.optimize,
+                "split": stages.split,
+                "translate": stages.translate,
+            },
+        }
+
     # Pre-flight validation
-    from videocaptioner.cli.validators import validate_dubbing, validate_process
+    from videocaptioner.cli.validators import (
+        skipped_llm_stage_warning,
+        validate_dubbing,
+        validate_process,
+    )
     if not validate_process(config, no_synthesize=no_synthesize):
         return EXIT.USAGE_ERROR
     if do_dub and not validate_dubbing(
@@ -57,6 +79,16 @@ def run(args: Namespace, config: dict) -> int:
         rewrite=bool(get(config, "dubbing.rewrite_too_long", False)),
     ):
         return EXIT.USAGE_ERROR
+
+    if stages.skipped_llm:
+        output.warn(
+            skipped_llm_stage_warning(
+                get(config, "translate.service", "bing"), stages.skipped_llm
+            )
+        )
+    no_optimize = not stages.optimize
+    no_split = not stages.split
+    no_translate = not stages.translate
 
     out_arg = getattr(args, "output", None)
     if out_arg:

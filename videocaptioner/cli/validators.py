@@ -5,6 +5,7 @@ BEFORE starting the actual task, so users get clear error messages upfront.
 """
 
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from videocaptioner.cli import output
@@ -171,20 +172,64 @@ def validate_transcribe(config: dict) -> bool:
     return True
 
 
+# Translators that do not need an LLM API key.
+FREE_TRANSLATORS = frozenset({"bing", "google"})
+
+
+@dataclass(frozen=True)
+class SubtitleStages:
+    """Effective subtitle stages after resolving LLM requirements."""
+
+    optimize: bool
+    split: bool
+    translate: bool
+    skipped_llm: tuple[str, ...] = ()
+
+
+def has_llm_api_key(config: dict) -> bool:
+    """Return True when an LLM API key is configured."""
+    return bool(str(get(config, "llm.api_key", "") or "").strip())
+
+
+def resolve_subtitle_stages(
+    config: dict, *, translate: bool | None = None
+) -> SubtitleStages:
+    """Return the effective subtitle stages for the requested config.
+
+    Bing/Google translation works without an LLM configuration. When a free
+    translator is requested without an LLM API key, skip the LLM-only optimize
+    and split stages instead of blocking the translation during validation.
+    """
+    optimize = bool(get(config, "subtitle.optimize", True))
+    split = bool(get(config, "subtitle.split", True))
+    if translate is None:
+        translate = bool(get(config, "subtitle.translate", False))
+    translator = get(config, "translate.service", "bing")
+    if translate and translator in FREE_TRANSLATORS and not has_llm_api_key(config):
+        skipped = tuple(
+            name
+            for name, enabled in (("optimization", optimize), ("split", split))
+            if enabled
+        )
+        return SubtitleStages(optimize=False, split=False, translate=True, skipped_llm=skipped)
+    return SubtitleStages(optimize=optimize, split=split, translate=translate)
+
+
+def skipped_llm_stage_warning(translator: str, stages: tuple[str, ...]) -> str:
+    """Build the warning shown when free translation skips LLM-only stages."""
+    return (
+        f"No LLM API key configured; skipping LLM subtitle {' and '.join(stages)} "
+        f"for free '{translator}' translation. Set llm.api_key to enable them, "
+        "or pass --no-optimize --no-split to disable them explicitly."
+    )
+
+
 def validate_subtitle(config: dict) -> bool:
     """Validate config for subtitle command."""
-    needs_llm = False
-
-    optimize = get(config, "subtitle.optimize", True)
-    translate = get(config, "subtitle.translate", False)
+    stages = resolve_subtitle_stages(config)
     translator = get(config, "translate.service", "bing")
 
-    if optimize:
-        needs_llm = True
-    if translate and translator == "llm":
-        needs_llm = True
-
-    if needs_llm:
+    if stages.optimize or (stages.translate and translator == "llm"):
         return validate_llm(config)
     return True
 

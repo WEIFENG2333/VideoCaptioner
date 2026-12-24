@@ -576,6 +576,10 @@ def _build_cli_overrides(args: argparse.Namespace) -> dict:
     # Translate
     _set("translate.service", getattr(args, "translator", None))
     _set("translate.target_language", getattr(args, "target_language", None))
+    if (
+        getattr(args, "translator", None) or getattr(args, "target_language", None)
+    ) and not getattr(args, "no_translate", False):
+        _set("subtitle.translate", True)
     if getattr(args, "reflect", False):
         _set("translate.reflect", True)
 
