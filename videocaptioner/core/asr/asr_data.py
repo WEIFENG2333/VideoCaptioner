@@ -3,6 +3,7 @@ import math
 import os
 import platform
 import re
+import unicodedata
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -583,20 +584,29 @@ class ASRData:
         )
         blocks = re.split(r"\n\s*\n", srt_str.strip())
 
-        # Detect bilingual mode: all 4-line + 70% different languages
-        def is_different_lang(block: str) -> bool:
-            lines = block.splitlines()
-            if len(lines) != 4:
-                return False
+        def is_different_lang(first: str, second: str) -> bool:
             try:
-                return detect(lines[2]) != detect(lines[3])
+                return detect(first) != detect(second)
             except LangDetectException:
                 return False
 
-        all_four_lines = all(len(b.splitlines()) == 4 for b in blocks)
-        is_bilingual = (
-            all_four_lines and sum(map(is_different_lang, blocks[:50])) / min(len(blocks), 50) >= 0.7
-        )
+        def looks_bilingual() -> bool:
+            if not all(len(block.splitlines()) == 4 for block in blocks):
+                return False
+            pairs = [block.splitlines()[2:] for block in blocks[:50]]
+            # Short lines like "Hello!" and "How are you?" often get unrelated
+            # language guesses. Check both columns together before splitting them.
+            columns = [" ".join(dict.fromkeys(lines)) for lines in zip(*pairs)]
+            plain = [re.sub(r"<[^>]+>|\{\\[^}]+\}", "", text) for text in columns]
+            letters = ["".join(c for c in text if c.isalpha()) for text in plain]
+            if not all(letters):
+                return False
+            if all(unicodedata.name(c, "").startswith("LATIN") for c in "".join(letters)):
+                if min(map(len, letters)) < 20 or not is_different_lang(*plain):
+                    return False
+            return sum(is_different_lang(*pair) for pair in pairs) / len(pairs) >= 0.7
+
+        is_bilingual = looks_bilingual()
 
         # Process all blocks based on detected mode
         for block in blocks:

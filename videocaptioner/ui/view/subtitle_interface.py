@@ -31,6 +31,7 @@ from qfluentwidgets import (
     TableView,
     TextEdit,
     TransparentDropDownPushButton,
+    setCustomStyleSheet,
 )
 from qfluentwidgets import FluentIcon as FIF
 
@@ -356,6 +357,9 @@ class SubtitleInterface(QWidget):
         self.subtitle_table.setBorderVisible(True)
         self.subtitle_table.setBorderRadius(8)
         self.subtitle_table.setWordWrap(True)
+        # QFluentWidgets 的固定单元格高度会让换行后的文本以省略号结尾。
+        item_style = "QTableView::item { height: -1px; }"
+        setCustomStyleSheet(self.subtitle_table, item_style, item_style)
         self.subtitle_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.subtitle_table.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.Fixed
@@ -372,6 +376,7 @@ class SubtitleInterface(QWidget):
             Qt.AlignCenter  # type: ignore
         )  # 居中对齐
         self.subtitle_table.verticalHeader().setDefaultSectionSize(50)  # 行高
+        self.subtitle_table.verticalHeader().setMinimumSectionSize(50)
         self.subtitle_table.verticalHeader().setMinimumWidth(20)  # 设置最小宽度
 
         self.subtitle_table.setEditTriggers(
@@ -635,6 +640,7 @@ class SubtitleInterface(QWidget):
         asr_data = ASRData.from_subtitle_file(file_path)
         self.model._data = asr_data.to_json()
         self.model.layoutChanged.emit()
+        self.subtitle_table.resizeRowsToContents()
         self.status_label.setText(self.tr("已加载文件"))
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
