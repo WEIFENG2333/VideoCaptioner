@@ -12,8 +12,6 @@ from videocaptioner.core.entities import TranscribeModelEnum
 
 logger = logging.getLogger(__name__)
 
-SENSEVOICE_RUNTIME_DEPENDENCIES = ("funasr", "torch", "torchaudio")
-
 
 def open_folder(path):
     """
@@ -82,23 +80,6 @@ def open_file(path):
             logger.warning(f"Cannot open file on current system: {path}")
 
 
-def get_subprocess_kwargs():
-    """
-    获取跨平台的subprocess参数
-
-    Returns:
-        dict: subprocess参数字典
-    """
-    kwargs = {}
-
-    # 仅在Windows上添加CREATE_NO_WINDOW标志
-    if platform.system() == "Windows":
-        if hasattr(subprocess, "CREATE_NO_WINDOW"):
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-    return kwargs
-
-
 def is_macos() -> bool:
     """
     检测是否为 macOS 系统
@@ -109,54 +90,27 @@ def is_macos() -> bool:
     return platform.system() == "Darwin"
 
 
-def is_windows() -> bool:
-    """
-    检测是否为 Windows 系统
-
-    Returns:
-        bool: 如果是 Windows 返回 True，否则返回 False
-    """
-    return platform.system() == "Windows"
+SENSEVOICE_RUNTIME_DEPENDENCIES = ("funasr", "torch", "torchaudio")
 
 
-def is_linux() -> bool:
-    """
-    检测是否为 Linux 系统
-
-    Returns:
-        bool: 如果是 Linux 返回 True，否则返回 False
-    """
-    return platform.system() == "Linux"
-
-
-def get_available_transcribe_models() -> list[TranscribeModelEnum]:
-    """
-    获取当前平台可用的转录模型列表
-
-    macOS 上不支持 FasterWhisper；SenseVoice 需要完整的可选运行时依赖。
-
-    Returns:
-        list[TranscribeModelEnum]: 可用的转录模型列表
-    """
-    return [model for model in TranscribeModelEnum if is_model_available(model)]
+def missing_sensevoice_dependencies() -> list[str]:
+    """无需导入大型运行库，检查本地 SenseVoice 的可选依赖。"""
+    return [
+        name
+        for name in SENSEVOICE_RUNTIME_DEPENDENCIES
+        if importlib.util.find_spec(name) is None
+    ]
 
 
 def is_model_available(model: TranscribeModelEnum) -> bool:
-    """
-    检查指定模型是否在当前平台可用
-
-    Args:
-        model: 要检查的转录模型
-
-    Returns:
-        bool: 如果模型可用返回 True，否则返回 False
-    """
-    if is_macos() and model == TranscribeModelEnum.FASTER_WHISPER:
-        return False
-
+    """检查当前平台和运行环境是否支持指定的转录模型。"""
+    if model == TranscribeModelEnum.FASTER_WHISPER:
+        return not is_macos()
     if model == TranscribeModelEnum.SENSEVOICE:
-        return all(
-            importlib.util.find_spec(name) is not None for name in SENSEVOICE_RUNTIME_DEPENDENCIES
-        )
-
+        return not missing_sensevoice_dependencies()
     return True
+
+
+def get_available_transcribe_models() -> list[TranscribeModelEnum]:
+    """获取当前平台可用的转录模型列表。"""
+    return [model for model in TranscribeModelEnum if is_model_available(model)]

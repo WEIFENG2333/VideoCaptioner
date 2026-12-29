@@ -3,8 +3,6 @@
 import pytest
 
 from videocaptioner.cli import exit_codes as EXIT
-from videocaptioner.cli import validators
-from videocaptioner.cli.commands import doctor
 from videocaptioner.cli.commands.process import _resolve_final_output_path
 from videocaptioner.cli.main import main
 
@@ -13,7 +11,6 @@ class TestMainParser:
     def test_no_args_tries_gui(self, monkeypatch):
         # No args: tries to launch GUI. Mock GUI import to avoid opening it in tests.
         import builtins
-
         original_import = builtins.__import__
 
         def mock_import(name, *args, **kwargs):
@@ -74,22 +71,6 @@ class TestTranscribeParser:
             main(["transcribe", "test.mp4", "--asr", "invalid"])
         assert exc.value.code == 2
 
-    def test_sensevoice_options_are_accepted(self):
-        result = main(
-            [
-                "transcribe",
-                "/nonexistent/file.mp4",
-                "--asr",
-                "sensevoice",
-                "--sensevoice-model",
-                "iic/SenseVoiceSmall",
-                "--sensevoice-device",
-                "cpu",
-            ]
-        )
-
-        assert result == EXIT.FILE_NOT_FOUND
-
     def test_file_not_found(self):
         assert main(["transcribe", "/nonexistent/file.mp4"]) == EXIT.FILE_NOT_FOUND
 
@@ -137,34 +118,40 @@ class TestSynthesizeParser:
 
 class TestProcessParser:
     def test_dub_options_parse_with_missing_input(self):
-        result = main(
-            [
-                "process",
-                "/no/video.mp4",
-                "--dub-only",
-                "--dub-provider",
-                "siliconflow",
-                "--dub-preset",
-                "siliconflow-cn-female",
-                "--tts-model",
-                "FunAudioLLM/CosyVoice2-0.5B",
-                "--voice",
-                "FunAudioLLM/CosyVoice2-0.5B:anna",
-            ]
-        )
+        result = main([
+            "process",
+            "/no/video.mp4",
+            "--dub-only",
+            "--dub-provider",
+            "siliconflow",
+            "--dub-preset",
+            "siliconflow-cn-female",
+            "--tts-model",
+            "FunAudioLLM/CosyVoice2-0.5B",
+            "--voice",
+            "FunAudioLLM/CosyVoice2-0.5B:anna",
+        ])
         assert result == EXIT.FILE_NOT_FOUND
 
-    def test_process_dub_final_output_defaults_to_dubbed_captioned(self, tmp_path):
-        result = _resolve_final_output_path(
+    def test_process_final_output_uses_dotted_tag_grammar(self, tmp_path):
+        """成品命名统一 {stem}.{tag}.{ext}，tag 按加工顺序组合。"""
+        dub_and_sub = _resolve_final_output_path(
             None, tmp_path, tmp_path / "talk.mp4", True, False, False
         )
+        assert dub_and_sub.endswith("talk.dubbed.subtitled.mp4")
 
-        assert result.endswith("talk_dubbed_captioned.mp4")
+        dub_only = _resolve_final_output_path(
+            None, tmp_path, tmp_path / "talk.mp4", True, True, False
+        )
+        assert dub_only.endswith("talk.dubbed.mp4")
+
+        subtitle_only = _resolve_final_output_path(
+            None, tmp_path, tmp_path / "talk.mp4", False, False, False
+        )
+        assert subtitle_only.endswith("talk.subtitled.mp4")
 
     def test_process_dub_only_uses_user_output_file(self, tmp_path):
-        result = _resolve_final_output_path(
-            str(tmp_path / "final.mp4"), tmp_path, tmp_path / "talk.mp4", True, True, False
-        )
+        result = _resolve_final_output_path(str(tmp_path / "final.mp4"), tmp_path, tmp_path / "talk.mp4", True, True, False)
 
         assert result.endswith("final.mp4")
 
@@ -207,20 +194,18 @@ class TestDubParser:
         ref = tmp_path / "ref.wav"
         ref.write_bytes(b"not real audio")
 
-        result = main(
-            [
-                "dub",
-                str(srt),
-                "--preset",
-                "gemini-en-friendly",
-                "--tts-api-key",
-                "test-key",
-                "--clone-audio",
-                str(ref),
-                "--clone-text",
-                "Hello",
-            ]
-        )
+        result = main([
+            "dub",
+            str(srt),
+            "--preset",
+            "gemini-en-friendly",
+            "--tts-api-key",
+            "test-key",
+            "--clone-audio",
+            str(ref),
+            "--clone-text",
+            "Hello",
+        ])
 
         assert result == EXIT.USAGE_ERROR
 
@@ -230,18 +215,16 @@ class TestDubParser:
         ref = tmp_path / "ref.wav"
         ref.write_bytes(b"not real audio")
 
-        result = main(
-            [
-                "dub",
-                str(srt),
-                "--preset",
-                "edge-cn-female",
-                "--clone-audio",
-                str(ref),
-                "--clone-text",
-                "Hello",
-            ]
-        )
+        result = main([
+            "dub",
+            str(srt),
+            "--preset",
+            "edge-cn-female",
+            "--clone-audio",
+            str(ref),
+            "--clone-text",
+            "Hello",
+        ])
 
         assert result == EXIT.USAGE_ERROR
 
@@ -272,16 +255,18 @@ class TestConfigParser:
         assert "llm:" in out
         assert "api_key" in out
 
-    def test_path(self, capsys):
+    def test_path_prints_active_config_file(self, capsys):
+        # 契约：打印当前生效的配置路径（含 VIDEOCAPTIONER_CONFIG_FILE 覆盖，
+        # 该 env 在 config_store 导入时固化，测试不假设具体取值）。
+        from videocaptioner.core.application.config_store import CONFIG_FILE
+
         result = main(["config", "path"])
         assert result == EXIT.SUCCESS
         out = capsys.readouterr().out
-        assert "config.toml" in out
+        assert str(CONFIG_FILE) in out
 
     def test_init_print_template(self, capsys):
-        result = main(
-            ["config", "init", "--non-interactive", "--print-template", "--profile", "dubbing"]
-        )
+        result = main(["config", "init", "--non-interactive", "--print-template", "--profile", "dubbing"])
         assert result == EXIT.SUCCESS
         out = capsys.readouterr().out
         assert "[dubbing]" in out
@@ -305,28 +290,78 @@ class TestDoctorParser:
         assert "--check-api" in out
 
 
-class TestSenseVoiceDependencies:
-    def test_preflight_reports_all_missing_runtime_packages(self, monkeypatch, capsys):
-        monkeypatch.setattr(
-            validators.importlib.util,
-            "find_spec",
-            lambda name: object() if name == "funasr" else None,
+class TestModelsParser:
+    def test_models_list(self, capsys, tmp_path):
+        result = main(["models", "list", "--models-dir", str(tmp_path)])
+        assert result == EXIT.SUCCESS
+        out = capsys.readouterr().out
+        assert "whisper-cpp" in out
+        assert "faster-whisper" in out
+        assert "large-v3-turbo" in out
+
+    def test_models_list_kind_filter(self, capsys, tmp_path):
+        result = main(["models", "list", "--kind", "whisper-cpp", "--models-dir", str(tmp_path)])
+        assert result == EXIT.SUCCESS
+        out = capsys.readouterr().out
+        assert "whisper-cpp" in out
+        assert "large-v3-turbo" not in out
+
+    def test_models_list_shows_installed(self, capsys, tmp_path):
+        (tmp_path / "ggml-tiny.bin").write_bytes(b"x")
+        result = main(["models", "list", "--models-dir", str(tmp_path)])
+        assert result == EXIT.SUCCESS
+        out = capsys.readouterr().out
+        assert "✓ installed" in out
+
+    def test_models_download_unknown_model(self, capsys, tmp_path):
+        result = main(["models", "download", "whisper-cpp", "nope", "--models-dir", str(tmp_path)])
+        assert result == EXIT.USAGE_ERROR
+
+    def test_models_download_already_installed(self, capsys, tmp_path):
+        (tmp_path / "ggml-tiny.bin").write_bytes(b"x")
+        result = main(["models", "download", "whisper-cpp", "tiny", "--models-dir", str(tmp_path)])
+        assert result == EXIT.SUCCESS
+
+    def test_models_help(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            main(["models", "--help"])
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert "download" in out
+
+
+class TestAsrChoicesDrift:
+    """三处 --asr choices 必须与 CLI_ASR_MAPPING 完全一致（防手写清单漂移）。"""
+
+    @staticmethod
+    def _asr_choices(command: str, sub_action: str | None = None) -> list[str]:
+        import argparse
+
+        from videocaptioner.cli.main import build_parser
+
+        parser = build_parser()
+        subs = next(
+            a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
         )
+        target = subs.choices[command]
+        if sub_action is not None:
+            inner = next(
+                a for a in target._actions if isinstance(a, argparse._SubParsersAction)
+            )
+            target = inner.choices[sub_action]
+        action = next(a for a in target._actions if "--asr" in a.option_strings)
+        return list(action.choices)
 
-        assert validators.validate_sensevoice() is False
-        captured = capsys.readouterr()
-        assert "torch, torchaudio" in captured.out + captured.err
+    def test_all_asr_choices_match_canonical_mapping(self):
+        from videocaptioner.core.application.app_config import CLI_ASR_MAPPING
 
-    def test_doctor_reports_all_missing_runtime_packages(self, monkeypatch):
-        monkeypatch.setattr(
-            validators.importlib.util,
-            "find_spec",
-            lambda name: object() if name == "funasr" else None,
-        )
+        expected = list(CLI_ASR_MAPPING)
+        assert self._asr_choices("transcribe") == expected
+        assert self._asr_choices("process") == expected
+        assert self._asr_choices("config", "init") == expected
 
-        checks = doctor._check_transcribe({"transcribe": {"asr": "sensevoice"}})
+    def test_faster_whisper_selectable_in_transcribe(self):
+        assert "faster-whisper" in self._asr_choices("transcribe")
 
-        dependency_checks = [check for check in checks if check.name == "sensevoice.dependencies"]
-        assert len(dependency_checks) == 1
-        assert dependency_checks[0].status == "error"
-        assert "torch, torchaudio" in dependency_checks[0].message
+    def test_fun_asr_selectable_in_config_init(self):
+        assert "fun-asr" in self._asr_choices("config", "init")

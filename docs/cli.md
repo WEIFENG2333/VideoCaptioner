@@ -4,10 +4,7 @@
 
 ```bash
 pip install videocaptioner          # CLI + GUI 桌面版
-pip install 'videocaptioner[sensevoice]'  # 可选：本地 SenseVoice/FunASR 转录
 ```
-
-SenseVoice extra 会安装 FunASR、PyTorch 和 torchaudio。GPU 用户如需特定 CUDA 构建，请先按 [PyTorch 官方说明](https://pytorch.org/get-started/locally/)安装相互匹配的 PyTorch 与 torchaudio。
 
 免费功能（转录、必应/谷歌翻译）无需任何配置，安装后直接使用。
 需要桌面版时运行 `videocaptioner-gui`、`videocaptioner gui`，或直接运行无参数的 `videocaptioner`。
@@ -19,9 +16,6 @@ SenseVoice extra 会安装 FunASR、PyTorch 和 torchaudio。GPU 用户如需特
 ```bash
 # 语音转字幕（免费）
 videocaptioner transcribe video.mp4 --asr bijian
-
-# 本地 SenseVoice 转录
-videocaptioner transcribe video.mp4 --asr sensevoice --language auto
 
 # 翻译字幕（免费必应翻译）
 videocaptioner subtitle input.srt --translator bing --target-language en
@@ -54,22 +48,34 @@ videocaptioner transcribe <文件> [选项]
 
 | 选项 | 说明 |
 |------|------|
-| `--asr` | ASR 引擎：`bijian`(默认,免费) `jianying`(免费) `whisper-api` `whisper-cpp` `sensevoice`。SenseVoice 在本地运行，默认模型支持中文、粤语、英语、日语和韩语 |
+| `--asr` | ASR 引擎：`bijian`(默认,免费) `jianying`(免费) `fun-asr` `sensevoice` `whisper-api` `whisper-cpp` `faster-whisper`。bijian/jianying 仅支持中英文，本地 SenseVoice 支持中文、粤语、英语、日语和韩语 |
 | `--language CODE` | 源语言 ISO 639-1 代码，如 `zh` `en` `ja`，或 `auto`（默认） |
 | `--word-timestamps` | 输出词级时间戳（配合字幕断句使用） |
+| `--sensevoice-model` | FunASR 模型名或本地目录，默认 `iic/SenseVoiceSmall` |
+| `--sensevoice-device` | 运行设备，可选 `auto`（默认）、`cpu`、`cuda`、`mps` |
 | `--whisper-api-key` | Whisper API 密钥（仅 `--asr whisper-api`） |
 | `--whisper-api-base` | Whisper API 地址 |
 | `--whisper-model` | Whisper 模型名（whisper-api 默认 whisper-1，whisper-cpp 默认 large-v2） |
-| `--sensevoice-model` | FunASR 模型名或本地路径（默认 `iic/SenseVoiceSmall`） |
-| `--sensevoice-device` | SenseVoice 推理设备：`auto`(默认) `cuda` `cpu` `mps` |
 | `-o PATH` | 输出文件或目录路径 |
 | `--format` | 输出格式：`srt`(默认) `ass` `txt` `json` |
 
-SenseVoice 使用说明：
+#### 使用本地 SenseVoice
 
-- 音频识别在本机运行，模型加载可能访问 ModelScope 下载或检查权重。识别模型与 `fsmn-vad` 分别加载；`--sensevoice-model` 只替换识别模型，不替换 VAD，因此仅指定本地识别模型路径不能保证完全离线运行。
-- `--word-timestamps` 优先使用模型返回的词与时间戳对齐结果；缺少有效对齐时会回退到句子或整段时间范围，不会凭空生成词级时间戳。
-- 本地识别不代表整个 `process` 流程都在本地运行。字幕优化和翻译会按配置调用相应服务，使用外部服务时可能发送转录文本。
+在 Python 环境中安装可选依赖。源码用户可运行 `uv sync --extra sensevoice`。已有 PyTorch 环境时，请确认 TorchAudio 与其版本和设备类型匹配。
+
+```bash
+pip install "videocaptioner[sensevoice]"
+videocaptioner transcribe video.mp4 --asr sensevoice --sensevoice-device cpu -o video.srt
+```
+
+在 Python 环境中启动桌面版后，可在「转录配置」选择「SenseVoice（本地）」，设置模型目录和设备，点击「测试转录」检查环境。
+
+![SenseVoice 本地转录配置](./images/sensevoice-local.png)
+
+- `sensevoice` 在本地识别，不需要 API 密钥。`fun-asr` 选项使用百炼云服务。字幕优化和翻译可能将转写文本发送给配置的服务。
+- 首次加载会下载或检查模型。`--sensevoice-model` 可以指定本地识别模型目录，语音检测模型 `fsmn-vad` 仍会单独加载。
+- `--word-timestamps` 使用模型返回的有效词级对齐。缺少对齐时会使用句子或音频片段的时间范围。
+- 超过 20 分钟的音频按不重叠的区间处理，避免同一句在两个区间重复输出。连续讲话时建议复核切分处的字幕。
 
 ---
 
@@ -177,11 +183,10 @@ videocaptioner dub input.srt \
   --tts-api-key "$VIDEOCAPTIONER_TTS_API_KEY" \
   -o output.wav
 
-# 多说话人音色映射，并输出视频
+# 多说话人音色映射，并输出视频（默认输出 video.dubbed.mp4 + video.dubbed.wav）
 videocaptioner dub input.srt --video video.mp4 \
   --speaker-voice Alice=anna \
-  --speaker-voice Bob=benjamin \
-  -o video_dubbed.mp4
+  --speaker-voice Bob=benjamin
 ```
 
 | 选项 | 说明 |
@@ -197,7 +202,7 @@ videocaptioner dub input.srt --video video.mp4 \
 | `--adapt-length` | 使用 LLM 缩短明显过长的台词 |
 | `--audio-mode replace/mix/duck` | 输出视频时替换原声、混合原声，或压低原声作为背景 |
 
-命令会额外生成 `*.dubbing.json` 报告，记录每句使用的说话人、音色、生成时长、变速倍数和时间轴 warning。
+分段超时等 warning 会直接打印在命令行；TTS 原始分段按内容寻址缓存在应用缓存目录，重复运行同样的字幕和音色配置会直接复用。
 
 ---
 
@@ -245,7 +250,10 @@ videocaptioner process input.mp4 \
 videocaptioner download <URL> [-o 目录]
 ```
 
-支持 YouTube、B站等 yt-dlp 支持的平台。
+支持 YouTube、B站等 yt-dlp 支持的平台，与桌面端共用同一下载引擎：
+按站点分流代理（B 站直连）、自动注入 B 站匿名 buvid、可用的同语言
+字幕会以 `{标题}.{语言}.vtt` sidecar 一并保存。遇到登录态错误
+（如 B 站 412 风控）时自动尝试本机浏览器登录态重试。
 
 ---
 
@@ -273,14 +281,38 @@ videocaptioner config init --print-template
 
 ---
 
+### `models` — 本地转录模型管理
+
+```bash
+videocaptioner models list                          # 列出模型与安装状态
+videocaptioner models download whisper-cpp tiny     # 下载模型
+videocaptioner models download faster-whisper base --models-dir /path/to/models
+```
+
+支持 whisper-cpp（单文件 ggml）与 faster-whisper（目录式）两类模型。下载按
+HuggingFace → hf-mirror → ModelScope 镜像链自动兜底，国内外网络都可用；
+中断后重新执行会自动断点续传，whisper-cpp 模型带 SHA1 校验。
+
+GUI 中对应入口：设置 → 转录配置 → 本地模型 → 管理模型。
+
+---
+
 ### `doctor` — 环境诊断
 
 ```bash
-videocaptioner doctor          # 检查依赖和配置
-videocaptioner doctor --json   # Agent/CI 友好的 JSON 输出
+videocaptioner doctor              # 检查依赖和配置
+videocaptioner doctor --json       # Agent/CI 友好的 JSON 输出
+videocaptioner doctor --check-api  # 额外用真实请求验证转录与配音服务
 ```
 
-会检查 Python、FFmpeg/FFprobe、yt-dlp、配置文件、ASR、LLM、翻译和配音关键配置。缺失项会给出对应修复命令。
+会检查 Python、FFmpeg/FFprobe、yt-dlp、配置文件、ASR（含本地运行程序与模型文件）、LLM、翻译和配音关键配置。缺失项会给出对应修复命令。
+
+`--check-api` 会用内置短音频真实跑一次当前转录服务（`api.transcribe`，与
+设置页「测试转录」按钮共用同一入口），发起一次真实 TTS 请求
+（`api.dubbing`），并用 yt-dlp 真实解析 YouTube 与哔哩哔哩的稳定公开视频
+（`api.download.youtube` / `api.download.bilibili`，与桌面端诊断页共用）。
+需要 Key 的服务在 Key 缺失时跳过并给出 warn；下载源失败时给出代理 /
+cookies / 风控等待等修复建议。
 
 ---
 
@@ -308,7 +340,7 @@ videocaptioner doctor --json   # Agent/CI 友好的 JSON 输出
 
 ### 配置文件
 
-位置：`~/.config/videocaptioner/config.toml`（macOS/Linux）
+位置：VideoCaptioner AppData 目录下的 `config.toml`。可运行 `videocaptioner config path` 查看当前路径。
 
 推荐先运行：
 

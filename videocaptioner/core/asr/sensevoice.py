@@ -1,13 +1,11 @@
 import importlib
 import re
 import threading
-from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Callable, ClassVar, Optional, Union
 
-from pydub import AudioSegment
-
+from ..utils.audio_io import load_audio
 from ..utils.logger import setup_logger
 from .asr_data import ASRDataSeg
 from .base import BaseASR
@@ -64,7 +62,7 @@ class SenseVoiceASR(BaseASR):
     def _create_model(self, device: str):
         try:
             AutoModel = importlib.import_module("funasr").AutoModel
-        except ImportError as exc:
+        except (ImportError, OSError) as exc:
             raise RuntimeError(
                 "SenseVoice requires the optional FunASR runtime. "
                 "Install it with: pip install 'videocaptioner[sensevoice]'"
@@ -86,7 +84,6 @@ class SenseVoiceASR(BaseASR):
             if cache_key not in self._model_cache:
                 logger.info("Loading SenseVoice model %s on %s", self.model_name, device)
                 self._model_cache[cache_key] = self._create_model(device)
-            self._inference_locks.setdefault(cache_key, threading.Lock())
             return self._model_cache[cache_key]
 
     @classmethod
@@ -121,15 +118,16 @@ class SenseVoiceASR(BaseASR):
                     merge_vad=True,
                     merge_length_s=15,
                     output_timestamp=True,
-                    return_time_stamps=True,
+                    sentence_timestamp="vad",
+                    merge_korean_subwords=True,
                     progress_callback=progress_callback,
                 )
 
         if isinstance(self.audio_input, bytes):
             with TemporaryDirectory() as temp_dir:
                 wav_path = Path(temp_dir) / "sensevoice_input.wav"
-                audio = AudioSegment.from_file(BytesIO(self.audio_input))
-                audio.set_channels(1).set_frame_rate(16_000).export(wav_path, format="wav")
+                audio = load_audio(self.audio_input).set_channels(1).set_frame_rate(16_000)
+                audio.export(wav_path, format="wav").close()
                 results = generate(str(wav_path))
         elif isinstance(self.audio_input, str):
             results = generate(self.audio_input)
@@ -141,25 +139,20 @@ class SenseVoiceASR(BaseASR):
 
     @classmethod
     def _clean_text(cls, text: str) -> str:
-        try:
-            postprocess = importlib.import_module("funasr.utils.postprocess_utils")
-        except ImportError:
-            return cls._RICH_TAG_PATTERN.sub("", text or "").strip()
-        return postprocess.rich_transcription_postprocess(text or "").strip()
+        return cls._RICH_TAG_PATTERN.sub("", text or "").strip()
 
     @staticmethod
     def _timestamp_pair_ms(timestamp: Any) -> Optional[tuple[int, int]]:
-        if isinstance(timestamp, dict):
-            start = timestamp.get("start_time", timestamp.get("start"))
-            end = timestamp.get("end_time", timestamp.get("end"))
-            if start is None or end is None:
+        try:
+            if isinstance(timestamp, dict):
+                start = timestamp.get("start_time", timestamp.get("start"))
+                end = timestamp.get("end_time", timestamp.get("end"))
+                start_ms, end_ms = round(float(start) * 1000), round(float(end) * 1000)
+            elif isinstance(timestamp, (list, tuple)) and len(timestamp) >= 2:
+                start_ms, end_ms = int(timestamp[0]), int(timestamp[1])
+            else:
                 return None
-            start_ms = int(float(start) * 1000)
-            end_ms = int(float(end) * 1000)
-        elif isinstance(timestamp, (list, tuple)) and len(timestamp) >= 2:
-            start_ms = int(timestamp[0])
-            end_ms = int(timestamp[1])
-        else:
+        except (TypeError, ValueError, OverflowError):
             return None
 
         if start_ms < 0 or end_ms <= start_ms:
@@ -170,19 +163,25 @@ class SenseVoiceASR(BaseASR):
     def _aligned_words(cls, result: dict) -> list[tuple[str, int, int]]:
         words = result.get("words") or []
         timestamps = result.get("timestamp") or result.get("timestamps") or []
-        if len(words) != len(timestamps):
+        if not words or len(words) != len(timestamps):
             return []
 
         aligned = []
         for word, timestamp in zip(words, timestamps):
+            if not isinstance(word, str):
+                return []
+            text = cls._clean_text(word).removeprefix("\u2581")
             pair = cls._timestamp_pair_ms(timestamp)
-            text = cls._RICH_TAG_PATTERN.sub("", str(word)).strip()
-            # SenseVoice.post may leave the SentencePiece marker on the first word.
-            text = text.removeprefix("\u2581")
-            if pair is None or not text:
-                continue
+            if not text or pair is None:
+                return []
             aligned.append((text, pair[0], pair[1]))
-        return aligned if len(aligned) == len(words) else []
+
+        # A VAD segment with text but no alignment contributes neither words
+        # nor timestamps. Equal array lengths alone would drop that speech.
+        full_text = cls._clean_text(result.get("text", ""))
+        if full_text and "".join(full_text.split()) != "".join(w for w, _, _ in aligned):
+            return []
+        return aligned
 
     @staticmethod
     def _is_cjk(char: str) -> bool:
@@ -192,7 +191,6 @@ class SenseVoiceASR(BaseASR):
                 (0x3040, 0x30FF),
                 (0x3400, 0x4DBF),
                 (0x4E00, 0x9FFF),
-                (0xAC00, 0xD7AF),
             )
         )
 
@@ -268,10 +266,9 @@ class SenseVoiceASR(BaseASR):
             sentence_start = len(segments)
             for sentence in sentence_info:
                 text = self._clean_text(sentence.get("sentence") or sentence.get("text", ""))
-                start = int(sentence.get("start", 0) or 0)
-                end = int(sentence.get("end", 0) or 0)
-                if text and end > start:
-                    segments.append(ASRDataSeg(text=text, start_time=start, end_time=end))
+                pair = self._timestamp_pair_ms((sentence.get("start"), sentence.get("end")))
+                if text and pair:
+                    segments.append(ASRDataSeg(text=text, start_time=pair[0], end_time=pair[1]))
 
             if len(segments) > sentence_start:
                 continue

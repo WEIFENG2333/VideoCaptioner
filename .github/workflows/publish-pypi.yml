@@ -38,7 +38,7 @@ jobs:
         run: uv run pyright videocaptioner/cli/
 
       - name: Unit tests (CLI)
-        run: uv run pytest tests/test_cli/ tests/test_asr/test_sensevoice_asr.py -q
+        run: uv run pytest tests/test_cli/ tests/test_asr/test_sensevoice_asr.py tests/test_asr/test_platform_utils.py -q
 
   build:
     needs: quality
@@ -100,5 +100,6 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            gh release create "$TAG" --title "$TAG" --generate-notes || \
+            gh release view "$TAG" >/dev/null 2>&1
           gh release upload "$TAG" dist/* --clobber

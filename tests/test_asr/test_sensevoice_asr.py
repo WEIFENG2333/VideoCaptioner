@@ -5,7 +5,12 @@ import pytest
 
 from videocaptioner.core.asr.sensevoice import SenseVoiceASR
 from videocaptioner.core.asr.transcribe import _create_asr_instance
-from videocaptioner.core.entities import TranscribeConfig, TranscribeModelEnum
+from videocaptioner.core.entities import (
+    TranscribeConfig,
+    TranscribeLanguageEnum,
+    TranscribeModelEnum,
+    transcribe_languages_for,
+)
 
 
 class FakeSenseVoiceModel:
@@ -25,8 +30,10 @@ class FakeSenseVoiceModel:
 @pytest.fixture(autouse=True)
 def clear_model_cache():
     SenseVoiceASR._model_cache.clear()
+    SenseVoiceASR._inference_locks.clear()
     yield
     SenseVoiceASR._model_cache.clear()
+    SenseVoiceASR._inference_locks.clear()
 
 
 def test_preserves_native_word_timestamps(test_audio_path_zh, monkeypatch):
@@ -60,6 +67,7 @@ def test_preserves_native_word_timestamps(test_audio_path_zh, monkeypatch):
     assert model.generate_kwargs["language"] == "zh"
     assert model.generate_kwargs["output_timestamp"] is True
     assert model.generate_kwargs["merge_vad"] is True
+    assert model.generate_kwargs["sentence_timestamp"] == "vad"
     assert callbacks[-1][0] == 100
 
 
@@ -209,6 +217,8 @@ def test_transcribe_factory_builds_single_worker_sensevoice(test_audio_path_zh):
 
     assert chunked.asr_class is SenseVoiceASR
     assert chunked.chunk_concurrency == 1
+    assert chunked.chunk_length_ms == 20 * 60 * 1000
+    assert chunked.chunk_overlap_ms == 0
     assert chunked.asr_kwargs == {
         "use_cache": True,
         "need_word_time_stamp": True,
@@ -216,3 +226,59 @@ def test_transcribe_factory_builds_single_worker_sensevoice(test_audio_path_zh):
         "model": "iic/SenseVoiceSmall",
         "device": "cpu",
     }
+
+
+def test_factory_bypasses_cache_for_diagnostics(test_audio_path_zh):
+    config = TranscribeConfig(transcribe_model=TranscribeModelEnum.SENSEVOICE)
+    asr = _create_asr_instance(str(test_audio_path_zh), config, use_cache=False)
+    assert asr.asr_kwargs["use_cache"] is False
+    assert asr.asr_kwargs["model"] == "iic/SenseVoiceSmall"
+    assert asr.asr_kwargs["device"] == asr.asr_kwargs["language"] == "auto"
+    assert transcribe_languages_for(TranscribeModelEnum.SENSEVOICE) == [
+        TranscribeLanguageEnum.AUTO,
+        TranscribeLanguageEnum.CHINESE,
+        TranscribeLanguageEnum.ENGLISH,
+        TranscribeLanguageEnum.YUE,
+        TranscribeLanguageEnum.JAPANESE,
+        TranscribeLanguageEnum.KOREAN,
+    ]
+
+
+def test_incomplete_alignment_keeps_unaligned_vad_speech(test_audio_path_zh):
+    asr = SenseVoiceASR(str(test_audio_path_zh), device="cpu", need_word_time_stamp=True)
+    result = {
+        "text": "<|zh|>你好 <|zh|>再见",
+        "words": ["你", "好"],
+        "timestamp": [[100, 200], [200, 300]],
+        "sentence_info": [
+            {"text": "你好", "start": 100, "end": 300},
+            {"text": "再见", "start": 2100, "end": 2600},
+        ],
+    }
+    segments = asr._make_segments({"results": [result]})
+    assert [(s.text, s.start_time, s.end_time) for s in segments] == [
+        ("你好", 100, 300),
+        ("再见", 2100, 2600),
+    ]
+
+
+def test_lazy_model_reused_only_for_matching_device_and_model(test_audio_path_en, monkeypatch):
+    created = []
+
+    def create(self, device):
+        created.append((self.model_name, device))
+        return FakeSenseVoiceModel([])
+
+    monkeypatch.setattr(SenseVoiceASR, "_create_model", create)
+    first = SenseVoiceASR(str(test_audio_path_en), device="cpu", language="en")
+    second = SenseVoiceASR(str(test_audio_path_en), device="cpu", language="auto")
+    assert created == []
+    assert first._get_model() is second._get_model()
+    assert SenseVoiceASR(str(test_audio_path_en), device="cuda")._get_model() is not first._get_model()
+    custom = SenseVoiceASR(str(test_audio_path_en), device="cpu", model="my-checkpoint")
+    assert custom._get_model() is not first._get_model()
+    assert created == [
+        ("iic/SenseVoiceSmall", "cpu"),
+        ("iic/SenseVoiceSmall", "cuda"),
+        ("my-checkpoint", "cpu"),
+    ]

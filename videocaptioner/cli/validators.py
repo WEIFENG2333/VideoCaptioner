@@ -4,27 +4,25 @@ Each validator checks that required config/dependencies are available
 BEFORE starting the actual task, so users get clear error messages upfront.
 """
 
-import importlib.util
 import shutil
 from pathlib import Path
 
 from videocaptioner.cli import output
-from videocaptioner.cli.config import get
+from videocaptioner.core.application.app_config import SENSEVOICE_DEVICES
+from videocaptioner.core.application.config_store import get
+from videocaptioner.core.entities import LANGUAGES, TranscribeModelEnum, transcribe_languages_for
+from videocaptioner.core.utils.platform_utils import missing_sensevoice_dependencies
 
 # Shared file format constants
 AUDIO_EXTENSIONS = frozenset({"flac", "m4a", "mp3", "wav", "ogg", "opus", "aac", "wma"})
-VIDEO_EXTENSIONS = frozenset(
-    {"mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "ts", "m4v", "mpg", "mpeg"}
-)
+VIDEO_EXTENSIONS = frozenset({"mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "ts", "m4v", "mpg", "mpeg"})
 SUBTITLE_EXTENSIONS = frozenset({".srt", ".ass", ".vtt"})
 OUTPUT_EXTENSIONS = frozenset({".srt", ".ass", ".txt", ".json"})
-SENSEVOICE_RUNTIME_DEPENDENCIES = ("funasr", "torch", "torchaudio")
 
 
 def resolve_layout(cli_name: str):
     """Convert CLI layout name to SubtitleLayoutEnum."""
     from videocaptioner.core.entities import SubtitleLayoutEnum
-
     mapping = {
         "target-above": SubtitleLayoutEnum.TRANSLATE_ON_TOP,
         "source-above": SubtitleLayoutEnum.ORIGINAL_ON_TOP,
@@ -37,7 +35,6 @@ def resolve_layout(cli_name: str):
 def validate_media_input(path: Path) -> int | None:
     """Validate input is a supported audio/video file. Returns exit code on failure, None on success."""
     from videocaptioner.cli import exit_codes as EXIT
-
     if not path.is_file():
         output.error(f"Input is not a file: {path}")
         return EXIT.FILE_NOT_FOUND
@@ -53,7 +50,6 @@ def validate_media_input(path: Path) -> int | None:
 def validate_subtitle_input(path: Path) -> int | None:
     """Validate input is a supported subtitle file. Returns exit code on failure, None on success."""
     from videocaptioner.cli import exit_codes as EXIT
-
     if path.suffix.lower() not in SUBTITLE_EXTENSIONS:
         output.error(f"Unsupported subtitle format: {path.suffix}")
         output.hint(f"Supported formats: {', '.join(sorted(SUBTITLE_EXTENSIONS))}")
@@ -64,12 +60,9 @@ def validate_subtitle_input(path: Path) -> int | None:
 def validate_video_input(path: Path) -> int | None:
     """Validate input is a video file (not audio or other). Returns exit code on failure."""
     from videocaptioner.cli import exit_codes as EXIT
-
     ext = path.suffix.lower()
     if ext.lstrip(".") in AUDIO_EXTENSIONS:
-        output.error(
-            f"Input is an audio file ({ext}), not a video. Cannot burn subtitles into audio."
-        )
+        output.error(f"Input is an audio file ({ext}), not a video. Cannot burn subtitles into audio.")
         output.hint("Use a video file (mp4, mkv, etc.) as input.")
         return EXIT.USAGE_ERROR
     if ext and ext.lstrip(".") not in VIDEO_EXTENSIONS:
@@ -82,7 +75,6 @@ def validate_video_input(path: Path) -> int | None:
 def validate_output_format(path: Path) -> int | None:
     """Validate output file extension is supported. Returns exit code on failure."""
     from videocaptioner.cli import exit_codes as EXIT
-
     ext = Path(path).suffix.lower()
     if ext and ext not in OUTPUT_EXTENSIONS:
         output.error(f"Unsupported output format: {ext}")
@@ -140,13 +132,11 @@ def validate_ffmpeg() -> bool:
 
 def validate_faster_whisper() -> bool:
     """Check that FasterWhisper executable is available."""
-    if (
-        not shutil.which("faster-whisper-xxl")
-        and not shutil.which("faster-whisper")
-        and not shutil.which("faster_whisper")
-    ):
-        output.error("FasterWhisper not found on PATH")
-        output.hint("Download from the GUI (Settings > FasterWhisper), or install manually.")
+    from videocaptioner.core.download import detect_program, program_install_plan
+
+    if not detect_program("faster-whisper").installed:
+        output.error("FasterWhisper not found")
+        output.hint(program_install_plan("faster-whisper").summary)
         output.hint("See: https://github.com/Purfview/whisper-standalone-win")
         return False
     return True
@@ -154,38 +144,55 @@ def validate_faster_whisper() -> bool:
 
 def validate_whisper_cpp() -> bool:
     """Check that WhisperCpp executable is available."""
-    # Check common names for whisper.cpp binary
-    names = ["whisper-cpp", "whisper", "whisper-cpp-main"]
-    if not any(shutil.which(n) for n in names):
-        # Also check project's bin directory
-        try:
-            from videocaptioner.config import BIN_PATH
+    from videocaptioner.core.download import detect_program, program_install_plan
 
-            if not any((BIN_PATH / n).exists() for n in names):
-                output.error("WhisperCpp not found")
-                output.hint("Download from the GUI (Settings > WhisperCpp), or install manually.")
-                output.hint("See: https://github.com/ggerganov/whisper.cpp")
-                return False
-        except ImportError:
-            output.error("WhisperCpp not found on PATH")
-            output.hint("See: https://github.com/ggerganov/whisper.cpp")
-            return False
+    if not detect_program("whisper-cpp").installed:
+        plan = program_install_plan("whisper-cpp")
+        output.error("WhisperCpp not found")
+        output.hint(plan.command or plan.summary)
+        output.hint("Then download a model with 'videocaptioner models download whisper-cpp tiny'.")
+        return False
     return True
 
 
-def missing_sensevoice_dependencies() -> list[str]:
-    """Return missing packages required by the optional SenseVoice runtime."""
-    return [
-        name for name in SENSEVOICE_RUNTIME_DEPENDENCIES if importlib.util.find_spec(name) is None
-    ]
-
-
-def validate_sensevoice() -> bool:
-    """Check that the complete optional SenseVoice runtime is installed."""
+def sensevoice_problem(config: dict) -> tuple[str, str, str] | None:
+    """Return the first local setup problem and its fix for preflight and doctor."""
     missing = missing_sensevoice_dependencies()
     if missing:
-        output.error(f"SenseVoice dependencies are not installed: {', '.join(missing)}")
-        output.hint("Install SenseVoice support: pip install 'videocaptioner[sensevoice]'")
+        return (
+            "sensevoice.dependencies",
+            f"SenseVoice dependencies are not installed: {', '.join(missing)}",
+            "Install SenseVoice support: pip install 'videocaptioner[sensevoice]'",
+        )
+
+    device = get(config, "transcribe.sensevoice.device", "auto")
+    if device not in SENSEVOICE_DEVICES:
+        return (
+            "sensevoice.device",
+            f"Unsupported SenseVoice device: {device}",
+            f"Choose --sensevoice-device from {', '.join(SENSEVOICE_DEVICES)}",
+        )
+
+    languages = [
+        LANGUAGES[lang.value] or "auto"
+        for lang in transcribe_languages_for(TranscribeModelEnum.SENSEVOICE)
+    ]
+    language = get(config, "transcribe.language", "auto") or "auto"
+    if language not in languages:
+        return (
+            "sensevoice.language",
+            f"Unsupported SenseVoice language: {language}",
+            f"Choose --language from {', '.join(languages)}",
+        )
+    return None
+
+
+def validate_sensevoice(config: dict | None = None) -> bool:
+    problem = sensevoice_problem(config or {})
+    if problem:
+        _, message, fix = problem
+        output.error(message)
+        output.hint(fix)
         return False
     return True
 
@@ -194,14 +201,22 @@ def validate_transcribe(config: dict) -> bool:
     """Validate config for transcribe command."""
     asr = get(config, "transcribe.asr", "faster-whisper")
 
+    if asr == "sensevoice":
+        return validate_sensevoice(config)
     if asr == "whisper-api":
         return validate_whisper_api(config)
+    if asr == "fun-asr":
+        api_key = get(config, "fun_asr.api_key", "")
+        if not api_key:
+            output.error("Bailian Fun-ASR API key is required for --asr fun-asr")
+            output.hint("Use --fun-asr-api-key, set DASHSCOPE_API_KEY, or run:")
+            output.hint("  videocaptioner config set fun_asr.api_key <key>")
+            return False
+        return True
     if asr == "faster-whisper":
         return validate_faster_whisper()
     if asr == "whisper-cpp":
         return validate_whisper_cpp()
-    if asr == "sensevoice":
-        return validate_sensevoice()
     # bijian/jianying: no config needed (public endpoints)
     return True
 
@@ -237,7 +252,6 @@ def validate_dubbing(config: dict, *, needs_video: bool = False, rewrite: bool =
     if preset_name:
         try:
             from videocaptioner.core.dubbing.presets import get_dubbing_preset
-
             preset = get_dubbing_preset(preset_name)
         except ValueError as exc:
             output.error(str(exc))
@@ -280,9 +294,7 @@ def validate_dubbing(config: dict, *, needs_video: bool = False, rewrite: bool =
         output.error(f"Unsupported dubbing audio mode: {audio_mode}")
         output.hint("Supported audio modes: replace, mix, duck")
         return False
-    if (
-        needs_video or get(config, "dubbing.fit_mode", "tempo") == "tempo"
-    ) and not validate_ffmpeg():
+    if (needs_video or get(config, "dubbing.fit_mode", "tempo") == "tempo") and not validate_ffmpeg():
         return False
     if rewrite and not validate_llm(config):
         return False
