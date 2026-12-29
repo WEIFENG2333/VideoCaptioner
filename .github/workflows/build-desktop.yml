@@ -5,8 +5,10 @@ on:
     paths:
       - "videocaptioner/**"
       - "resource/**"
-      - "scripts/build_desktop.py"
+      - "scripts/build_*.py"
       - "scripts/smoke_desktop.py"
+      - "scripts/register_release.py"
+      - "packaging/**"
       - "VideoCaptioner.spec"
       - "pyproject.toml"
       - "uv.lock"
@@ -37,8 +39,8 @@ jobs:
         include:
           - name: Windows x64
             os: windows-latest
-          - name: macOS Intel
-            os: macos-15-intel
+          - name: macOS Apple Silicon
+            os: macos-15
 
     steps:
       - uses: actions/checkout@v6
@@ -54,19 +56,43 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync --frozen
+        # --extra ocr：把硬字幕 OCR（rapidocr/onnxruntime/rapidfuzz）装进构建环境，否则 PyInstaller 收不到、桌面包硬字幕不可用。
+        run: uv sync --frozen --extra ocr
 
       - name: Build desktop bundle
-        run: uv run --with pyinstaller --with static-ffmpeg python scripts/build_desktop.py --clean
+        run: uv run --extra ocr --with pyinstaller --with static-ffmpeg python scripts/build_desktop.py --clean
 
       - name: Smoke test packaged app
         run: uv run python scripts/smoke_desktop.py dist/VideoCaptioner
 
-      - name: Upload desktop artifact
+      # 安装器 / dmg：给用户首次下载用（便携 zip 仍是自动更新的下载源）。
+      - name: Build Windows installer (Inno Setup)
+        if: runner.os == 'Windows'
+        run: |
+          choco install innosetup -y --no-progress
+          uv run python scripts/build_windows_installer.py
+
+      - name: Build macOS dmg
+        if: runner.os == 'macOS'
+        run: uv run python scripts/build_macos_dmg.py
+
+      # 便携 zip（自动更新的下载源）与安装器分开上传，各自独立下载。
+      # release-snippet job 仅收集 portable zip 生成 vc-backend 的 releases.ts 片段。
+      - name: Upload portable artifact
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-${{ runner.os }}
+          name: desktop-${{ runner.os }}-portable
           path: artifacts/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ runner.os }}-installer
+          path: |
+            artifacts/*.exe
+            artifacts/*.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -78,5 +104,57 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG" --generate-notes
-          gh release upload "$TAG" artifacts/*.zip --clobber
+            gh release create "$TAG" --title "$TAG" --generate-notes || \
+            gh release view "$TAG" >/dev/null 2>&1
+          gh release upload "$TAG" artifacts/* --clobber
+
+  # 所有平台产物上传完成后，生成可直接粘贴到 vc-backend/src/config/releases.ts 的版本条目。
+  # 更新后端已改为代码驱动配置（不走飞书多维表格或 CI token），粘贴后运行 `npm test && cf deploy` 即上线。
+  release-snippet:
+    name: Generate vc-backend release config snippet
+    needs: desktop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download portable desktop zip artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: desktop-*-portable
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate TypeScript snippet for vc-backend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          NOTES="$(gh release view "$TAG" --json body -q .body 2>/dev/null || true)"
+          python scripts/register_release.py \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --artifacts artifacts \
+            --notes "$NOTES" \
+            --output release-entry.ts
+          {
+            echo "## vc-backend \`src/config/releases.ts\` 配置片段"
+            echo ""
+            echo "复制下面条目粘贴到 \`WEIFENG2333/vc-backend\` 的 \`RELEASES\` 数组，运行 \`npm test && cf deploy\` 生效："
+            echo ""
+            echo '```ts'
+            cat release-entry.ts
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release snippet artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: vc-backend-release-snippet
+          path: release-entry.ts
+          retention-days: 14

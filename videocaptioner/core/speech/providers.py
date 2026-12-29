@@ -142,13 +142,23 @@ class SiliconFlowSpeechSynthesizer:
                     json=payload,
                     timeout=self.config.timeout,
                 )
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    detail = response.text.strip()[:300]
+                    msg = f"HTTP {response.status_code} from {self.base_url}/audio/speech"
+                    if detail:
+                        msg = f"{msg}: {detail}"
+                    # 4xx 客户端错误（除 408/429）重试无意义，立即暴露服务端原因。
+                    if 400 <= response.status_code < 500 and response.status_code not in (408, 429):
+                        raise ValueError(f"SiliconFlow TTS error: {msg}")
+                    raise RuntimeError(msg)
                 content_type = response.headers.get("content-type", "")
                 if not response.content:
                     raise ValueError("SiliconFlow TTS returned an empty audio body")
                 if "json" in content_type.lower():
                     raise ValueError(f"SiliconFlow TTS returned JSON instead of audio: {response.text[:300]}")
                 return response
+            except ValueError:
+                raise
             except Exception as exc:
                 last_error = exc
                 if attempt < 2:

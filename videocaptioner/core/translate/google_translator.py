@@ -31,10 +31,55 @@ class GoogleTranslator(BaseTranslator):
         )
         self.timeout = timeout
         self.session = requests.Session()
+        self.api_endpoint = "https://translate.googleapis.com/translate_a/single"
         self.endpoint = "https://translate.google.com/m"
         self.headers = {
-            "User-Agent": "Mozilla/4.0 (compatible;MSIE 6.0;Windows NT 5.1;SV1;.NET CLR 1.1.4322;.NET CLR 2.0.50727;.NET CLR 3.0.04506.30)"
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
         }
+
+    def _translate_via_gtx(self, text: str, target_lang: str) -> Optional[str]:
+        """优先走 translate_a/single JSON 接口（无 HTML 抓取、抗 /m 429）。"""
+        response = self.session.get(
+            self.api_endpoint,
+            params={
+                "client": "gtx",
+                "sl": "auto",
+                "tl": target_lang,
+                "dt": "t",
+                "q": text,
+            },
+            headers=self.headers,
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, list) and payload and isinstance(payload[0], list):
+            translated = "".join(
+                str(part[0]) for part in payload[0] if isinstance(part, list) and part and part[0]
+            ).strip()
+            if translated:
+                return translated
+        return None
+
+    def _translate_via_mobile(self, text: str, target_lang: str) -> Optional[str]:
+        response = self.session.get(
+            self.endpoint,
+            params={"tl": target_lang, "sl": "auto", "q": text},
+            headers=self.headers,
+            timeout=self.timeout,
+        )
+        if response.status_code == 400:
+            return None
+        response.raise_for_status()
+        re_result = re.findall(
+            r'(?s)class="(?:t0|result-container)">(.*?)<', response.text
+        )
+        if re_result:
+            return html.unescape(re_result[0])
+        return None
 
     def _translate_chunk(
         self, subtitle_chunk: List[SubtitleProcessData]
@@ -43,28 +88,27 @@ class GoogleTranslator(BaseTranslator):
         target_lang = get_language_code(self.target_language, "google")
 
         for data in subtitle_chunk:
+            text = data.original_text[:5000]  # google translate max length
+            if not text.strip():
+                continue
             try:
-                text = data.original_text[:5000]  # google translate max length
-                response = self.session.get(
-                    self.endpoint,
-                    params={"tl": target_lang, "sl": "auto", "q": text},
-                    headers=self.headers,
-                    timeout=self.timeout,
-                )
-
-                if response.status_code == 400:
-                    logger.warning(f"Google Translate returned 400 error {data.index}")
+                translated = self._translate_via_gtx(text, target_lang)
+                if translated:
+                    data.translated_text = translated
                     continue
+            except Exception as gtx_err:
+                self.last_error = str(gtx_err)
+                logger.debug(f"Google gtx endpoint failed {data.index}, falling back to /m: {gtx_err}")
 
-                response.raise_for_status()
-                re_result = re.findall(
-                    r'(?s)class="(?:t0|result-container)">(.*?)<', response.text
-                )
-                if re_result:
-                    data.translated_text = html.unescape(re_result[0])
+            try:
+                translated = self._translate_via_mobile(text, target_lang)
+                if translated:
+                    data.translated_text = translated
                 else:
+                    self.last_error = "无法从 Google 响应中提取翻译结果"
                     logger.warning(f"Cannot extract translation from Google response: {data.index}")
             except Exception as e:
+                self.last_error = str(e)
                 logger.error(f"Google translation failed {data.index}: {str(e)}")
 
         return subtitle_chunk
