@@ -184,6 +184,17 @@ class TestConfigRoundtrip:
         assert config["llm"]["api_key"] == "sk-generic"
         assert config["llm"]["providers"]["deepseek"]["api_key"] == "sk-generic"
 
+    def test_switching_between_non_openai_services_does_not_leak_previous_model(self, tmp_path):
+        config_file = tmp_path / "config.toml"
+
+        save_config_value("llm.service", "immersive", config_path=config_file)
+        save_config_value("llm.service", "silicon_cloud", config_path=config_file)
+
+        config = build_config(config_path=config_file)
+        assert config["llm"]["service"] == "silicon_cloud"
+        assert config["llm"]["api_base"] == "https://api.siliconflow.cn/v1"
+        assert config["llm"]["model"] == DEFAULTS["llm"]["providers"]["silicon_cloud"]["model"]
+
     def test_provider_model_options_roundtrip(self, tmp_path):
         config_file = tmp_path / "config.toml"
 

@@ -125,13 +125,19 @@ class _CurlCffiTransport(httpx.BaseTransport):
             for k, v in request.headers.items()
             if k.lower() in ("authorization", "content-type")
         }
+        timeout_ext = request.extensions.get("timeout")
+        timeout = 300.0
+        if isinstance(timeout_ext, dict):
+            val = timeout_ext.get("read") or timeout_ext.get("connect")
+            if isinstance(val, (int, float)) and val > 0:
+                timeout = float(val)
         resp = self._session.request(
             method=request.method,  # type: ignore[arg-type]
             url=str(request.url),
             headers=headers,
             data=request.content or None,
             impersonate=_IMPERSONATE,
-            timeout=300,
+            timeout=timeout,
         )
         headers = [
             (k, v)

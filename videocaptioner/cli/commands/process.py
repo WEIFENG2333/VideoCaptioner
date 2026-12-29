@@ -228,7 +228,10 @@ def run(args: Namespace, config: dict) -> int:
             output=final_output_path,
             subtitle_mode=getattr(args, "subtitle_mode", None),
             quality=getattr(args, "quality", None),
-            style=None, layout=getattr(args, "layout", None),
+            render_mode=getattr(args, "render_mode", None),
+            style=getattr(args, "style", None),
+            style_override=getattr(args, "style_override", None),
+            layout=getattr(args, "layout", None),
             format=None, verbose=verbose, quiet=quiet,
             config=getattr(args, "config", None),
         )

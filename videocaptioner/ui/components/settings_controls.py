@@ -587,6 +587,7 @@ class BoundEditableComboBox(EditableComboBox):
             if self.findText(current) < 0:
                 self.addItem(current)
             self.setText(current)
+            self.setCursorPosition(0)
         self.blockSignals(False)
 
     def setValue(self, value: str) -> None:  # noqa: N802
@@ -594,6 +595,7 @@ class BoundEditableComboBox(EditableComboBox):
         if value and self.findText(value) < 0:
             self.addItem(value)
         self.setText(value)
+        self.setCursorPosition(0)
         self.blockSignals(False)
 
     def _set_config_value(self, value: Any) -> None:

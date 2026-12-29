@@ -334,7 +334,17 @@ def install_asset(
             raise RuntimeError(f"{display_name} 安装失败：压缩包里没有 {asset.executables[0]}")
     else:
         main = bin_path / asset.executables[0]
-        os.replace(download_dest, main)
+        try:
+            os.replace(download_dest, main)
+        except OSError:
+            # 跨分区/挂载点（如 /home 与 /tmp 或多盘符）无法直接 rename：先落同目录临时文件再原子替换
+            staged = bin_path / f".{main.name}.staging"
+            try:
+                shutil.copy2(download_dest, staged)
+                os.replace(staged, main)
+            finally:
+                staged.unlink(missing_ok=True)
+            download_dest.unlink(missing_ok=True)
         placed = [main]
 
     # 给可执行文件补 +x（动态库不必，但 chmod 也无害）

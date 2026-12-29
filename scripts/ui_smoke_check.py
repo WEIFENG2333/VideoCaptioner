@@ -174,7 +174,7 @@ def _print_page_list() -> None:
 
 
 def _prepare_environment(output_dir: Path) -> None:
-    """offscreen 渲染 + 隔离 TOML 配置，保证可重复、不污染真实配置。"""
+    """offscreen 渲染 + 隔离 TOML 配置与用户样式目录，保证可重复、不污染真实配置。"""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     if "VIDEOCAPTIONER_CONFIG_FILE" not in os.environ:
         config_path = output_dir / "ui-smoke-config.toml"
@@ -184,6 +184,11 @@ def _prepare_environment(output_dir: Path) -> None:
     os.environ.setdefault(
         "QT_LOGGING_RULES", "qt.qpa.fonts=false;qt.qpa.fonts.warning=false"
     )
+    import videocaptioner.config as vc_config
+
+    styles_dir = output_dir / "subtitle_styles"
+    styles_dir.mkdir(parents=True, exist_ok=True)
+    vc_config.USER_SUBTITLE_STYLE_PATH = styles_dir
 
 
 def _apply_theme(theme_name: str) -> None:
@@ -201,23 +206,33 @@ def _apply_theme(theme_name: str) -> None:
     setThemeColor(cfg.themeColor.value)
 
 
-def _init_i18n() -> None:
+def _init_i18n(force_base_lang: bool = False) -> None:
     """与 ui/main.py 一致：按当前语言装载 UI 翻译（缺了页面会显示 tr key 而非文案）。
 
-    可用 VC_SMOKE_LANG=en/zh_Hant/zh_Hans 覆盖，用于截非中文界面。
+    可用 VC_SMOKE_LANG=en/zh_Hant/zh_Hans 覆盖，用于截非中文界面。完整冒烟模式的中文
+    行为断言需固定 zh_Hans，避免在 en_US Linux/CI 系统 locale 下误报失败。
     """
     from videocaptioner.config import I18N_PATH
     from videocaptioner.ui.common.config import cfg
     from videocaptioner.ui.i18n import init as init_i18n
 
-    lang = os.environ.get("VC_SMOKE_LANG") or cfg.get(cfg.language).value.name()
+    lang = os.environ.get("VC_SMOKE_LANG") or (
+        "zh_Hans" if force_base_lang else cfg.get(cfg.language).value.name()
+    )
     init_i18n(I18N_PATH, lang)
 
 
 def _settle_widget(widget, app) -> None:
-    """等事件队列消化完，再等页面里可能存在的预览线程，避免截到半成品。"""
+    """等事件队列消化完，再等页面里可能存在的预览防抖与线程，避免截到半成品。"""
     for _ in range(12):
         app.processEvents()
+    preview_timer = getattr(widget, "_preview_timer", None)
+    render_now = getattr(widget, "_render_preview_now", None)
+    if preview_timer is not None and preview_timer.isActive() and callable(render_now):
+        preview_timer.stop()
+        render_now()
+        for _ in range(4):
+            app.processEvents()
     preview_threads = getattr(widget, "_preview_threads", None)
     if preview_threads is not None:
         for thread in list(preview_threads):
@@ -1366,7 +1381,7 @@ def main() -> int:
 
     app = QApplication([])
     _apply_theme(args.theme)
-    _init_i18n()
+    _init_i18n(force_base_lang=not args.shots_only)
 
     if args.shots_only:
         # 快速模式：只截图，不跑断言。

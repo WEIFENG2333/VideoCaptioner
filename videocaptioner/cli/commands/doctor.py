@@ -206,11 +206,19 @@ def _check_local_model(kind: str, model_name: str) -> list[Check]:
 
 def _check_subtitle(config: dict) -> list[Check]:
     checks: list[Check] = []
-    optimize = bool(get(config, "subtitle.optimize", True))
+    optimize = bool(get(config, "subtitle.optimize", False))
     split = bool(get(config, "subtitle.split", True))
-    render_mode = str(get(config, "subtitle.render_mode", "ass"))
+    style = str(get(config, "synthesize.style", "rounded/default") or "")
+    render_mode = (
+        "ass"
+        if style.startswith("ass/")
+        else "rounded"
+        if style.startswith("rounded/")
+        else str(get(config, "synthesize.render_mode", "rounded"))
+    )
     translator = get(config, "translate.service", "bing")
-    needs_llm = optimize or split or translator == "llm"
+    llm_service = str(get(config, "llm.service", "openai") or "openai").lower()
+    needs_llm = optimize or translator == "llm"
     checks.append(Check("subtitle.processing", "ok", f"ai_polish={optimize}, split={split}, translator={translator}"))
     if _is_ass_render_mode(render_mode) and shutil.which("ffmpeg"):
         if ffmpeg_supports_ass_filter():
@@ -224,9 +232,9 @@ def _check_subtitle(config: dict) -> list[Check]:
                     "安装带 libass 的完整 FFmpeg，或在字幕样式里切换为圆角背景",
                 )
             )
-    if needs_llm and not get(config, "llm.api_key", ""):
-        checks.append(Check("llm.api_key", "warn", "LLM API key is missing; AI polish/split/LLM translation will fail", "Run 'videocaptioner config set llm.api_key <key>' or disable AI polish/split"))
-    if needs_llm and not get(config, "llm.model", ""):
+    if needs_llm and llm_service != "immersive" and not get(config, "llm.api_key", ""):
+        checks.append(Check("llm.api_key", "warn", "LLM API key is missing; AI polish/LLM translation will fail", "Run 'videocaptioner config set llm.api_key <key>' or switch to immersive/bing"))
+    if needs_llm and llm_service != "immersive" and not get(config, "llm.model", ""):
         checks.append(Check("llm.model", "error", "LLM model is missing", "Run 'videocaptioner config set llm.model <model>'"))
     return checks
 
@@ -275,22 +283,32 @@ def _check_dubbing(config: dict) -> list[Check]:
 def _check_live_caption(config: dict) -> list[Check]:
     """实时字幕（Live Caption）后端可用性。
 
-    按 provider 分流：① fun-asr → 检查百炼 API Key 是否填了；② voxgate → 检测 voxgate
-    二进制是否能找到（配置路径 → 自带 bin → 用户 bin → PATH，同 ``find_voxgate_binary``
+    按 backend 分流：① fun-asr / qwen-asr → 检查百炼 API Key 是否填了；② voxgate → 检测
+    voxgate 二进制是否能找到（配置路径 → 自带 bin → 用户 bin → PATH，同 ``find_voxgate_binary``
     的真实发现顺序；voxgate 走 ``voxgate transcribe`` 子进程 stdio，不再有本地服务）。
 
     实时字幕是可选功能，缺失只给 ``warn``（不影响主字幕流程，doctor 不因此失败）。
     """
-    provider = get(config, "live_caption.provider", "voxgate")
-    if provider == "fun-asr":
+    backend = (
+        get(config, "live_caption.backend", "")
+        or get(config, "live_caption.provider", "")
+        or "voxgate"
+    )
+    if backend in ("fun-asr", "qwen-asr"):
         # 云后端：检查百炼 API Key 是否填了（联网探活留给「测试转录」，doctor 不刷接口）
-        if get(config, "live_caption.api_key", "").strip():
-            return [Check("live_caption.funasr", "ok", "Fun-ASR 实时：已配置百炼 API Key")]
+        check_name = "live_caption.qwen_asr" if backend == "qwen-asr" else "live_caption.funasr"
+        label = "Qwen-ASR 实时" if backend == "qwen-asr" else "Fun-ASR 实时"
+        api_key = (
+            get(config, "fun_asr.api_key", "")
+            or get(config, "live_caption.api_key", "")
+        ).strip()
+        if api_key:
+            return [Check(check_name, "ok", f"{label}：已配置百炼 API Key")]
         return [
             Check(
-                "live_caption.funasr",
+                check_name,
                 "warn",
-                "Fun-ASR 实时缺少百炼 API Key；实时字幕将无法启动（不影响其它功能）",
+                f"{label}缺少百炼 API Key；实时字幕将无法启动（不影响其它功能）",
                 "在 设置 → 实时字幕配置 填入阿里云百炼 API Key",
             )
         ]

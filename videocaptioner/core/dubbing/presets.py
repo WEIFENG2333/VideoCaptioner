@@ -299,8 +299,13 @@ def validate_dubbing_voice(provider: str, voice: str) -> str | None:
     if provider == "gemini" and voice not in GEMINI_VOICES:
         available = ", ".join(sorted(GEMINI_VOICES))
         return f"Unknown Gemini voice: {voice}. Available voices: {available}"
-    if provider == "siliconflow" and ":" not in voice:
-        return "SiliconFlow voice must be a built-in alias or a provider voice ID like model:voice"
+    if provider == "siliconflow":
+        if ":" not in voice:
+            return "SiliconFlow voice must be a built-in alias or a provider voice ID like model:voice"
+        prefix, _, suffix = voice.partition(":")
+        if prefix == SILICONFLOW_COSYVOICE2_MODEL and suffix.lower() not in SILICONFLOW_VOICE_ALIASES:
+            aliases = ", ".join(sorted(SILICONFLOW_VOICE_ALIASES))
+            return f"Unknown SiliconFlow CosyVoice2 voice: {suffix}. Available aliases: {aliases}"
     if provider == "edge":
         normalized = normalize_dubbing_voice(provider, "", voice)
         if normalized in EDGE_VOICE_ALIASES.values():

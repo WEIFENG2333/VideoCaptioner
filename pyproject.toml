@@ -39,7 +39,7 @@ dependencies = [
     "PyQt-Fluent-Widgets==1.8.4",
     "psutil>=7.2.2",
     "GPUtil>=1.4.0",
-    "edge-tts>=7.2.8",
+    "edge-tts>=7.4.3",
     # request_logger 直接 import httpx；不能依赖 openai 的传递依赖兜底
     "httpx>=0.27.0",
     # 公益大模型网关在 Cloudflare 后，需浏览器 TLS 指纹（impersonate）过 managed challenge

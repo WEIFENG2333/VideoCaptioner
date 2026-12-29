@@ -73,7 +73,7 @@ def _add_style_options(parser: argparse.ArgumentParser) -> None:
     grp.add_argument(
         "--render-mode",
         choices=["ass", "rounded"],
-        help="Rendering mode (default: ass)\n"
+        help="Rendering mode (default: rounded)\n"
              "  ass:     Traditional subtitle with outline/shadow (supports presets)\n"
              "  rounded: Modern rounded background boxes (customizable colors/size)",
     )
@@ -196,6 +196,8 @@ def _build_subtitle_parser(subparsers) -> None:
     )
     trans.add_argument(
         "--target-language",
+        "--to",
+        dest="target_language",
         metavar="CODE",
         help="Target language as BCP 47 code, e.g. zh-Hans, en, ja (default: zh-Hans)",
     )
@@ -238,7 +240,7 @@ def _build_synthesize_parser(subparsers) -> None:
     opt.add_argument(
         "--subtitle-mode",
         choices=["soft", "hard"],
-        help="Subtitle embedding mode (default: soft)\n"
+        help="Subtitle embedding mode (default: hard)\n"
              "  soft: Embedded as a selectable subtitle track\n"
              "  hard: Burned into video frames permanently",
     )
@@ -415,7 +417,7 @@ def _build_process_parser(subparsers) -> None:
     p.add_argument("--target-language", dest="target_language", metavar="CODE", help=argparse.SUPPRESS)
     pipe.add_argument("--reflect", action="store_true", help="Reflective translation (LLM only)")
     pipe.add_argument("--quality", choices=["ultra", "high", "medium", "low"], help="Video quality (default: medium)")
-    pipe.add_argument("--subtitle-mode", choices=["soft", "hard"], help="Subtitle mode (default: soft)")
+    pipe.add_argument("--subtitle-mode", choices=["soft", "hard"], help="Subtitle mode (default: hard)")
     pipe.add_argument("--layout", choices=["target-above", "source-above", "target-only", "source-only"],
                       help="Subtitle layout (default: target-above)")
     pipe.add_argument("--preset", dest="dub_preset", choices=available_dubbing_presets(), help="Dubbing voice preset")
@@ -666,21 +668,43 @@ def _build_cli_overrides(args: argparse.Namespace) -> dict:
         _set("translate.reflect", True)
 
     # Synthesize / Layout / Style
-    _set("synthesize.subtitle_mode", getattr(args, "subtitle_mode", None))
+    subtitle_mode = getattr(args, "subtitle_mode", None)
+    _set("synthesize.subtitle_mode", subtitle_mode)
+    if subtitle_mode is not None:
+        _set("synthesize.soft_subtitle", subtitle_mode == "soft")
     _set("synthesize.quality", getattr(args, "quality", None))
     _set("synthesize.layout", getattr(args, "layout", None))
-    _set("synthesize.render_mode", getattr(args, "render_mode", None))
-    _set("synthesize.style", getattr(args, "style", None))
+    render_mode = getattr(args, "render_mode", None)
+    style = getattr(args, "style", None)
+    _set("synthesize.render_mode", render_mode)
+    if render_mode is not None and style is None:
+        # 显式 --render-mode 且未指定 --style 时，切换到该模式的默认样式，
+        # 避免默认配置中的 rounded/default 覆盖用户的 --render-mode ass。
+        _set("synthesize.style", f"{render_mode}/default")
+    else:
+        _set("synthesize.style", style)
     _set("synthesize.style_override", getattr(args, "style_override", None))
     _set("synthesize.font_file", getattr(args, "font_file", None))
 
     # Dubbing
-    _set("dubbing.preset", getattr(args, "dub_preset", None))
-    _set("dubbing.provider", getattr(args, "provider", None) or getattr(args, "dub_provider", None))
+    dub_preset = getattr(args, "dub_preset", None)
+    dub_provider = getattr(args, "provider", None) or getattr(args, "dub_provider", None)
+    dub_voice = getattr(args, "voice", None)
+    dub_model = getattr(args, "tts_model", None)
+    dub_api_base = getattr(args, "tts_api_base", None)
+    _set("dubbing.preset", dub_preset)
+    if dub_preset is not None:
+        # 命令行显式切 --preset 时清空未显式覆盖的旧配置字段，避免旧 provider/voice 泄漏
+        _set("dubbing.provider", dub_provider if dub_provider is not None else "")
+        _set("dubbing.voice", dub_voice if dub_voice is not None else "")
+        _set("dubbing.model", dub_model if dub_model is not None else "")
+        _set("dubbing.api_base", dub_api_base if dub_api_base is not None else "")
+    else:
+        _set("dubbing.provider", dub_provider)
+        _set("dubbing.voice", dub_voice)
+        _set("dubbing.model", dub_model)
+        _set("dubbing.api_base", dub_api_base)
     _set("dubbing.api_key", getattr(args, "tts_api_key", None))
-    _set("dubbing.api_base", getattr(args, "tts_api_base", None))
-    _set("dubbing.model", getattr(args, "tts_model", None))
-    _set("dubbing.voice", getattr(args, "voice", None))
     _set("dubbing.style_prompt", getattr(args, "style_prompt", None))
     _set("dubbing.tts_workers", getattr(args, "tts_workers", None))
     _set("dubbing.timing", getattr(args, "timing", None))

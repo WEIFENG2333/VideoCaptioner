@@ -101,3 +101,22 @@ class TestTranscribeLanguageSupport:
         for model in (TranscribeModelEnum.BIJIAN, TranscribeModelEnum.JIANYING):
             asr = _create_asr_instance(audio, _config(model), use_cache=False)
             assert "language" not in asr.asr_kwargs, model
+
+
+class TestWhisperAPITextOnlyFallback:
+    def test_make_segments_handles_text_only_response(self):
+        from videocaptioner.core.asr.whisper_api import WhisperAPI
+
+        asr = WhisperAPI(
+            b"RIFF\x00\x00\x00\x00WAVE",
+            whisper_model="FunAudioLLM/SenseVoiceSmall",
+            base_url="https://api.siliconflow.cn/v1",
+            api_key="sk-test",
+        )
+        segs = asr._make_segments(
+            {"language": "English", "text": "Hello world", "usage": {"seconds": 4.0}}
+        )
+        assert len(segs) == 1
+        assert segs[0].text == "Hello world"
+        assert segs[0].start_time == 0
+        assert segs[0].end_time == 4000

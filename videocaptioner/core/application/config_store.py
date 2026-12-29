@@ -98,10 +98,22 @@ DEFAULTS: Dict[str, Any] = {
                 "model": "gpt-4o-mini",
                 "model_options": [],
             },
+            "official": {
+                "api_key": "",
+                "api_base": "https://api.videocaptioner.cn/v1",
+                "model": "gemini-flash-lite-latest",
+                "model_options": [],
+            },
             "silicon_cloud": {
                 "api_key": "",
                 "api_base": "https://api.siliconflow.cn/v1",
-                "model": "gpt-4o-mini",
+                "model": "deepseek-ai/DeepSeek-V3.1",
+                "model_options": [],
+            },
+            "immersive": {
+                "api_key": "free",
+                "api_base": "https://aigw1.immersivetranslate.com/v1/free",
+                "model": "THUDM/GLM-4-9B-0414",
                 "model_options": [],
             },
             "deepseek": {
@@ -308,16 +320,54 @@ def load_env_overrides() -> dict:
     return overrides
 
 
+def _apply_layer_with_aliases(config: dict, layer: dict) -> dict:
+    """Merge one precedence layer (env or CLI) and keep LLM aliases consistent.
+
+    Higher-precedence layers that set generic ``llm.{api_key,api_base,model}``
+    (e.g. ``--model`` / ``VIDEOCAPTIONER_LLM_MODEL``) must override any
+    provider-specific value loaded from lower layers (TOML file / defaults).
+    """
+    if not layer:
+        return config
+    config = deep_merge(config, layer)
+    layer_llm = layer.get("llm")
+    if isinstance(layer_llm, dict):
+        active = str(get_nested(config, "llm.service", "openai") or "openai")
+        provider = get_nested(config, f"llm.providers.{active}")
+        if not isinstance(provider, dict):
+            provider = {}
+            set_nested(config, f"llm.providers.{active}", provider)
+        layer_provider = (
+            layer_llm.get("providers", {}).get(active, {})
+            if isinstance(layer_llm.get("providers"), dict)
+            else {}
+        )
+        if not isinstance(layer_provider, dict):
+            layer_provider = {}
+        # If this layer switched llm.service without overriding fields, pull the new provider's values.
+        if "service" in layer_llm:
+            for field in ("api_key", "api_base", "model"):
+                if field not in layer_llm and field not in layer_provider:
+                    set_nested(config, f"llm.{field}", provider.get(field, ""))
+        # Propagate explicit generic overrides from this layer into the active provider section.
+        for field in ("api_key", "api_base", "model"):
+            if field in layer_llm and layer_llm[field] not in (None, ""):
+                provider[field] = layer_llm[field]
+            elif field in layer_provider and layer_provider[field] not in (None, ""):
+                set_nested(config, f"llm.{field}", layer_provider[field])
+    return config
+
+
 def build_config(
     cli_overrides: Optional[dict] = None,
     config_path: Optional[Path] = None,
 ) -> dict:
     config = deepcopy(DEFAULTS)
     config = deep_merge(config, load_config_file(config_path))
-    config = deep_merge(config, load_env_overrides())
-    if cli_overrides:
-        config = deep_merge(config, cli_overrides)
     normalize_active_aliases(config)
+    config = _apply_layer_with_aliases(config, load_env_overrides())
+    if cli_overrides:
+        config = _apply_layer_with_aliases(config, cli_overrides)
     return config
 
 
@@ -434,9 +484,13 @@ def sync_aliases_for_saved_key(config: dict, changed_key: str) -> None:
 
     parts = changed_key.split(".")
     if changed_key == "llm.service":
-        normalize_active_aliases(merged)
+        # 切换 llm.service 时，顶层别名必须直接切到新提供商自己的配置/默认值，
+        # 不能让旧提供商留在顶层 llm.{api_key,api_base,model} 的值反向污染新提供商。
+        provider_cfg = get_nested(merged, f"llm.providers.{active_provider}", {})
+        if not isinstance(provider_cfg, dict):
+            provider_cfg = {}
         for field in ("api_key", "api_base", "model"):
-            value = get_nested(merged, f"llm.{field}", "")
+            value = provider_cfg.get(field, "")
             set_nested(config, f"llm.{field}", value)
         return
 

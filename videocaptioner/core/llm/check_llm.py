@@ -70,6 +70,7 @@ def get_available_models(base_url: str, api_key: str) -> list[str]:
     """
     try:
         base_url = normalize_base_url(base_url)
+        api_key = api_key.strip()
         # 创建OpenAI客户端并获取模型列表
         models = openai.OpenAI(
             base_url=base_url, api_key=api_key, timeout=5
@@ -86,7 +87,6 @@ def get_available_models(base_url: str, api_key: str) -> list[str]:
             "search",
             "text-",
             "image",
-            "audio",
             "whisper",
             "gpt-3.5",
             "gpt-4-",

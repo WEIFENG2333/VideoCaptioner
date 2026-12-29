@@ -80,3 +80,27 @@ def test_check_treats_empty_translation_as_failure(monkeypatch):
     assert not result.success
     assert result.detail == "HTTP 429 Too Many Requests"
     assert fake.stopped
+
+
+def test_base_translator_raises_when_all_items_silently_untranslated():
+    import pytest
+
+    from videocaptioner.core.asr.asr_data import ASRDataSeg
+    from videocaptioner.core.translate.base import BaseTranslator
+
+    class _SilentFailTranslator(BaseTranslator):
+        def _translate_chunk(self, subtitle_chunk):
+            self.last_error = "HTTP 429 Too Many Requests"
+            return subtitle_chunk  # 不抛异常但译文全空
+
+    tr = _SilentFailTranslator(
+        thread_num=1,
+        batch_num=5,
+        target_language=TargetLanguage.SIMPLIFIED_CHINESE,
+        update_callback=None,
+    )
+    try:
+        with pytest.raises(RuntimeError, match="HTTP 429 Too Many Requests"):
+            tr.translate_subtitle(ASRData([ASRDataSeg("Hello", 0, 1000)]))
+    finally:
+        tr.stop()

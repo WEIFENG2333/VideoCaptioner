@@ -17,6 +17,7 @@ from videocaptioner.core.entities import (
     DubbingTask,
     DubbingUIConfig,
     SubtitleConfig,
+    SubtitleLayoutEnum,
     SubtitleRenderModeEnum,
     SubtitleTask,
     SynthesisConfig,
@@ -243,6 +244,15 @@ class TaskBuilder:
 
     def create_dubbing_ui_config(self) -> DubbingUIConfig:
         settings = self.config.dubbing
+        text_track = settings.text_track
+        if text_track == "auto":
+            # 与 CLI process 一致：双语字幕行序由 subtitle.layout 决定，
+            # 默认译文在上（TRANSLATE_ON_TOP）→ 朗读第 1 行；原文在上 → 朗读第 2 行。
+            text_track = (
+                "second"
+                if self.config.subtitle.layout == SubtitleLayoutEnum.ORIGINAL_ON_TOP
+                else "first"
+            )
         return DubbingUIConfig(
             enabled=settings.enabled,
             preset=settings.preset,
@@ -251,7 +261,7 @@ class TaskBuilder:
             api_base=settings.api_base,
             model=settings.model,
             voice=settings.voice,
-            text_track=settings.text_track,
+            text_track=text_track,
             timing=settings.timing,
             audio_mode=settings.audio_mode,
             tts_workers=settings.tts_workers,

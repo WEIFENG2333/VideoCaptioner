@@ -48,6 +48,24 @@ def test_fun_asr_with_key_is_ok():
     assert checks[0].status == "ok"
 
 
+def test_fun_asr_and_qwen_asr_read_canonical_backend_and_fun_asr_key():
+    fun_ok = doctor._check_live_caption(
+        {"live_caption": {"backend": "fun-asr"}, "fun_asr": {"api_key": "sk-dash"}}
+    )
+    assert fun_ok[0].name == "live_caption.funasr"
+    assert fun_ok[0].status == "ok"
+
+    qwen_ok = doctor._check_live_caption(
+        {"live_caption": {"backend": "qwen-asr"}, "fun_asr": {"api_key": "sk-dash"}}
+    )
+    assert qwen_ok[0].name == "live_caption.qwen_asr"
+    assert qwen_ok[0].status == "ok"
+
+    qwen_warn = doctor._check_live_caption({"live_caption": {"backend": "qwen-asr"}})
+    assert qwen_warn[0].name == "live_caption.qwen_asr"
+    assert qwen_warn[0].status == "warn"
+
+
 def test_fun_asr_without_key_is_warn():
     checks = doctor._check_live_caption({"live_caption": {"provider": "fun-asr"}})
     assert checks[0].name == "live_caption.funasr"

@@ -71,6 +71,11 @@ def run(args: Namespace, config: dict) -> int:
                 last_logged_bucket = bucket
                 output.info(f"Dubbing progress: {percent}% - {message}")
 
+    text_track = getattr(args, "text_track", None) or get(config, "dubbing.text_track", "auto") or "auto"
+    if text_track == "auto":
+        layout_for_dub = get(config, "synthesize.layout", "target-above")
+        text_track = "second" if layout_for_dub == "source-above" else "first"
+
     # 变速分段等中间产物进临时目录，跑完即清；原始 TTS 分段在全局缓存里复用。
     try:
         with tempfile.TemporaryDirectory(prefix="videocaptioner-dub-") as work_dir:
@@ -80,7 +85,7 @@ def run(args: Namespace, config: dict) -> int:
                 work_dir=work_dir,
                 video_path=str(video_path) if video_path else None,
                 output_video_path=str(video_output) if video_output else None,
-                text_track=getattr(args, "text_track", None) or "auto",
+                text_track=text_track,
                 callback=progress_callback,
             )
     except Exception as exc:

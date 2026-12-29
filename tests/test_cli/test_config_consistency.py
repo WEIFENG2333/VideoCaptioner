@@ -105,3 +105,64 @@ class TestCliReadsFasterWhisperKeys:
         ac = app_config_from_cli(cfg)
         assert ac.transcribe.faster_whisper_program == "custom-fw"
         assert ac.transcribe.faster_whisper_one_word is False
+
+
+class TestCliOverridesAndProviders:
+    def test_render_mode_without_style_selects_matching_default(self):
+        from videocaptioner.cli.main import _build_cli_overrides, build_parser
+
+        args = build_parser().parse_args(
+            ["synthesize", "v.mp4", "-s", "s.srt", "--subtitle-mode", "hard", "--render-mode", "ass"]
+        )
+        overrides = _build_cli_overrides(args)
+        assert overrides["synthesize"]["style"] == "ass/default"
+        assert overrides["synthesize"]["soft_subtitle"] is False
+
+        args_soft = build_parser().parse_args(
+            ["synthesize", "v.mp4", "-s", "s.srt", "--subtitle-mode", "soft"]
+        )
+        assert _build_cli_overrides(args_soft)["synthesize"]["soft_subtitle"] is True
+
+    def test_dub_preset_override_clears_stale_voice(self):
+        from videocaptioner.cli.main import _build_cli_overrides, build_parser
+
+        args = build_parser().parse_args(
+            ["dub", "s.srt", "--preset", "siliconflow-cn-female"]
+        )
+        overrides = _build_cli_overrides(args)
+        assert overrides["dubbing"]["preset"] == "siliconflow-cn-female"
+        assert overrides["dubbing"]["voice"] == ""
+
+    def test_llm_defaults_include_official_immersive_and_silicon_model(self):
+        from videocaptioner.core.entities import LLMServiceEnum
+
+        providers = DEFAULTS["llm"]["providers"]
+        assert "official" in providers
+        assert "immersive" in providers
+        assert providers["silicon_cloud"]["model"] != "gpt-4o-mini"
+
+        cfg = _fresh_config()
+        cfg["llm"]["service"] = "immersive"
+        ac = app_config_from_cli(cfg)
+        assert ac.llm.service == LLMServiceEnum.IMMERSIVE
+
+    def test_task_builder_auto_text_track_follows_layout(self):
+        from dataclasses import replace
+
+        from videocaptioner.core.application.task_builder import TaskBuilder
+        from videocaptioner.core.entities import SubtitleLayoutEnum
+
+        base = app_config_from_cli(_fresh_config())
+        ac_top = replace(
+            base,
+            subtitle=replace(base.subtitle, layout=SubtitleLayoutEnum.TRANSLATE_ON_TOP),
+            dubbing=replace(base.dubbing, text_track="auto"),
+        )
+        assert TaskBuilder(ac_top).create_dubbing_ui_config().text_track == "first"
+
+        ac_orig = replace(
+            base,
+            subtitle=replace(base.subtitle, layout=SubtitleLayoutEnum.ORIGINAL_ON_TOP),
+            dubbing=replace(base.dubbing, text_track="auto"),
+        )
+        assert TaskBuilder(ac_orig).create_dubbing_ui_config().text_track == "second"

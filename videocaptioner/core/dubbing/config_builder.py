@@ -152,6 +152,17 @@ def resolve_dubbing_settings(
     for key, value in preset_values.items():
         if not resolved[key] or resolved[key] == defaults[key]:
             resolved[key] = value
+
+    # 配置里的音色可能是默认短别名（如 config init 写入的 "xiaoxiao"）或前一个提供商的残留音色；
+    # 归一化后若仍等价于默认音色，或对新 preset 所属提供商非法，均回落到所选 preset 的音色。
+    current_voice = resolved["voice"]
+    if current_voice:
+        if normalize_dubbing_voice("edge", "", current_voice) == default.voice:
+            resolved["voice"] = selected.voice
+        else:
+            candidate = normalize_dubbing_voice(selected.provider, resolved["model"], current_voice)
+            if validate_dubbing_voice(selected.provider, candidate) is not None:
+                resolved["voice"] = selected.voice
     return resolved
 
 
