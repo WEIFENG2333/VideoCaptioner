@@ -66,7 +66,9 @@ _REGISTER_I18N = (
     N_("feedback.err.unauthorized"),
     N_("feedback.err.too_large"),
     N_("feedback.err.invalid_request"),
+    N_("feedback.err.rate_limited"),
     N_("feedback.err.server"),
+    N_("feedback.success_with_id"),
 )
 
 
@@ -262,7 +264,13 @@ class _AddImageTile(QFrame):
 class FeedbackDialog(AppDialog):
     """意见反馈表单弹窗。"""
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        initial_category: str | None = None,
+        initial_message: str = "",
+    ):
         super().__init__(tr("feedback.title"), icon=AppIcon.MESSAGE, parent=parent, width=540)
         self._state = "form"  # form | submitting | done
         self._attachments: list[tuple[FeedbackAttachment, _AttachmentThumb]] = []
@@ -275,13 +283,19 @@ class FeedbackDialog(AppDialog):
 
         # 类型：整宽下拉，与下面的输入框同款
         self.categorySelect = _SelectField(self.widget)
-        self.categorySelect.setItems([label for _, label in self._categories], current=self._categories[0][1])
+        default_label = next(
+            (label for value, label in self._categories if value == initial_category),
+            self._categories[0][1],
+        )
+        self.categorySelect.setItems([label for _, label in self._categories], current=default_label)
         self._add_field(tr("feedback.category.label"), self.categorySelect)
 
         # 问题描述：定高，避免 QPlainTextEdit 的 Expanding 策略把空输入框撑得过高、显空旷（超出滚动）
         self.editor = _PasteTextEdit(parent=self.widget, min_height=112)
         self.editor.setFixedHeight(112)
         self.editor.setPlaceholderText(tr("feedback.message.placeholder"))
+        if initial_message.strip():
+            self.editor.setPlainText(initial_message.strip())
         self.editor.imagePasted.connect(self._add_image_qimage)
         self.editor.imageFilePasted.connect(self._add_image_file)
         self._add_field(tr("feedback.section.message"), self.editor)
@@ -457,9 +471,14 @@ class FeedbackDialog(AppDialog):
         self._show_status(tr("feedback.submitting"), error=False)
 
     def _on_succeeded(self, feedback_id: str) -> None:
-        # 编号对用户不可查（后端本期无状态查询），不展示；只给"已收到、会处理"的安心反馈。
+        # 展示反馈编号（如 VC-0034），方便用户后续跟进沟通时快速定位飞书记录。
         self._state = "done"
-        self._show_status(tr("feedback.success"), error=False)
+        message = (
+            tr("feedback.success_with_id", id=feedback_id.strip())
+            if feedback_id.strip()
+            else tr("feedback.success")
+        )
+        self._show_status(message, error=False)
         self.cancelButton.setVisible(False)
         self.closeButton.setEnabled(True)
         self.submitButton.setEnabled(True)
@@ -489,7 +508,7 @@ class FeedbackDialog(AppDialog):
         known = {
             "message_required", "message_too_long", "contact_too_long", "too_many_files",
             "file_type", "file_too_large", "total_too_large", "category_invalid",
-            "network", "unauthorized", "too_large", "invalid_request",
+            "network", "unauthorized", "too_large", "invalid_request", "rate_limited",
         }
         return tr(f"feedback.err.{code}") if code in known else tr("feedback.err.server")
 

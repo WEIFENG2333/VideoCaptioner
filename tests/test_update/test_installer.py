@@ -1,8 +1,4 @@
-"""更新安装器：helper 脚本生成 / 解压 / 安装根定位 / 自更新可行性 的可测部分。
-
-「替换运行中的自己」无法在单测里安全跑（会动到当前进程目录），只验证脚本内容、
-解压结构、以及非 frozen 时的安全退路（不能自更新、apply_update 抛错）。
-"""
+"""更新安装器：原子备份+回滚 helper 脚本生成 / 解压 / 安装根定位 / 自更新可行性。"""
 
 import zipfile
 
@@ -30,27 +26,49 @@ def test_apply_update_raises_when_not_frozen(monkeypatch, tmp_path):
         installer.apply_update(zip_path)
 
 
-def test_win_helper_waits_for_pid_then_swaps(tmp_path):
-    new_dir = tmp_path / "new" / "VideoCaptioner"
+def test_choose_staging_dir_prefers_target_parent_when_writable(tmp_path):
+    app_parent = tmp_path / "apps"
+    app_parent.mkdir()
+    target = app_parent / "VideoCaptioner"
+    zip_path = tmp_path / "cache" / "VideoCaptioner-2.0.0.zip"
+    staging = installer._choose_staging_dir(target, zip_path, 42)
+    assert staging.parent == app_parent
+    assert staging.name == ".vc-update-staging-42"
+
+
+def test_win_helper_waits_for_pid_backups_and_rolls_back_on_failure(tmp_path):
+    new_dir = tmp_path / "staging" / "VideoCaptioner"
     target = tmp_path / "app" / "VideoCaptioner"
-    script = installer._win_helper(new_dir, target, 4321)
+    backup = f"{target}{installer.BACKUP_SUFFIX}"
+    script = installer._win_helper(new_dir, target, 4321, staging=tmp_path / "staging")
+
     assert "PID eq 4321" in script  # 等本进程退出
-    assert f'rmdir /s /q "{target}"' in script
+    # 先原子改名备份（而非先 rmdir 删旧版），并有文件锁重试和失败回滚分支
+    assert f'move "{target}" "{backup}"' in script
     assert f'move "{new_dir}" "{target}"' in script
+    assert ":rollback" in script
+    assert f'move "{backup}" "{target}"' in script
+    # 仅在 swap 成功后删备份
+    assert f'rmdir /s /q "{backup}"' in script
     assert "VideoCaptioner.exe" in script  # 重启
     assert "del " in script  # 自删除
-    # Inno 安装副本的卸载器要保留：rmdir 前先挪进新目录，move 时带回
+    # Inno 安装副本的卸载器要从备份目录保留到新目录
     assert "unins000" in script
-    assert f'if exist "{target}\\unins000.exe"' in script
+    assert f'if exist "{backup}\\unins000.exe"' in script
 
 
-def test_unix_helper_mac_clears_quarantine_and_reopens(tmp_path):
-    new_app = tmp_path / "new" / "VideoCaptioner.app"
+def test_unix_helper_mac_backups_rolls_back_clears_quarantine_and_reopens(tmp_path):
+    new_app = tmp_path / "staging" / "VideoCaptioner.app"
     target = tmp_path / "Applications" / "VideoCaptioner.app"
-    script = installer._unix_helper(new_app, target, 99, is_mac=True)
+    backup = f"{target}{installer.BACKUP_SUFFIX}"
+    script = installer._unix_helper(
+        new_app, target, 99, is_mac=True, staging=tmp_path / "staging"
+    )
     assert "kill -0 99" in script  # 等本进程退出
-    assert f'rm -rf "{target}"' in script
-    assert f'mv "{new_app}" "{target}"' in script
+    assert f'if mv "{target}" "{backup}"; then' in script
+    assert f'if mv "{new_app}" "{target}"; then' in script
+    assert f'mv "{backup}" "{target}" || true' in script  # 失败立刻回滚
+    assert f'rm -rf "{backup}"' in script
     assert "xattr -dr com.apple.quarantine" in script  # 清隔离属性
     assert f'open "{target}"' in script  # 重启
 
@@ -75,7 +93,6 @@ def test_extract_finds_named_top_level(tmp_path, monkeypatch):
 
 
 def test_extract_falls_back_to_single_top_dir(tmp_path, monkeypatch):
-    # 非 Darwin → zipfile 分支（不依赖 ditto，可在任意 CI 主机跑）；测的是顶层目录兜底逻辑。
     monkeypatch.setattr(installer.platform, "system", lambda: "Linux")
     src = tmp_path / "pkg.zip"
     with zipfile.ZipFile(src, "w") as zf:
@@ -91,7 +108,6 @@ def test_extract_uses_ditto_on_macos(tmp_path, monkeypatch):
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
-        # 模拟 ditto 解压出 VideoCaptioner.app
         (tmp_path / "staging" / "VideoCaptioner.app").mkdir(parents=True, exist_ok=True)
         import subprocess as _sp
 
@@ -125,6 +141,5 @@ def test_download_update_passes_sha256(monkeypatch, tmp_path):
     out = installer.download_update(info, tmp_path)
     assert out.name == "VideoCaptioner-3.0.0.zip"
     assert captured["sha256"] == "deadbeef"
-    # 镜像兜底：加速镜像在前，GitHub 直连在末位
     assert tuple(captured["urls"]) == gh_mirror_urls("https://github.com/x/y.zip")
     assert captured["urls"][-1] == "https://github.com/x/y.zip"

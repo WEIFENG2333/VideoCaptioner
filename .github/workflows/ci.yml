@@ -42,7 +42,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
 
       - name: Unit tests
-        run: uv run pytest tests/test_cli tests/test_dubbing tests/test_i18n -q
+        run: uv run pytest tests/test_cli tests/test_dubbing tests/test_i18n tests/test_update tests/test_feedback -q
 
       - name: Build package
         run: uv build

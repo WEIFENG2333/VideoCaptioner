@@ -18,6 +18,8 @@ from pathlib import Path
 
 import requests
 
+from videocaptioner.core.download.net import system_proxy
+
 logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 10
@@ -26,13 +28,34 @@ CHUNK_SIZE = 256 * 1024
 
 # GitHub 资产国内直连慢/被墙：加速镜像优先、直连兜底。全项目共用这一份列表，
 # 收录标准是裸网（无代理）实测可达。镜像生态更迭快、死镜像常以 200 返回 HTML
-# 错误页，靠调用方的 sha256/validate 校验兜底。
+# 错误页，靠调用方的 sha256/validate 校验兜底；运行时可被后端 /api/update/check
+# 下发的 config.gh_mirrors 热更新。
 GH_MIRRORS = ("https://ghfast.top/",)
+_runtime_gh_mirrors: tuple[str, ...] | None = None
 
 
-def gh_mirror_urls(direct_url: str) -> tuple[str, ...]:
+def set_runtime_gh_mirrors(mirrors: list[str] | tuple[str, ...] | None) -> None:
+    """更新运行时 GitHub 加速镜像列表（由更新检查后端下发）；传 None/空列表恢复默认。"""
+    global _runtime_gh_mirrors
+    if not mirrors:
+        _runtime_gh_mirrors = None
+        return
+    cleaned = tuple(
+        m.strip()
+        for m in mirrors
+        if isinstance(m, str) and m.strip().startswith("https://") and m.strip().endswith("/")
+    )
+    _runtime_gh_mirrors = cleaned or None
+
+
+def get_gh_mirrors() -> tuple[str, ...]:
+    return _runtime_gh_mirrors if _runtime_gh_mirrors is not None else GH_MIRRORS
+
+
+def gh_mirror_urls(direct_url: str, mirrors: tuple[str, ...] | None = None) -> tuple[str, ...]:
     """一个 GitHub 直链的下载地址序列：镜像优先 + 直连兜底。"""
-    return tuple(mirror + direct_url for mirror in GH_MIRRORS) + (direct_url,)
+    active = mirrors if mirrors is not None else get_gh_mirrors()
+    return tuple(mirror + direct_url for mirror in active) + (direct_url,)
 
 
 class DownloadError(Exception):
@@ -79,11 +102,16 @@ def download_file(
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
     http = session or requests.Session()
+    proxies = None
+    if session is None:
+        proxy = system_proxy()
+        if proxy:
+            proxies = {"http": proxy, "https": proxy}
 
     errors: list[str] = []
     for url in urls:
         try:
-            _fetch_to_part(http, url, part, dest.name, on_progress, should_cancel)
+            _fetch_to_part(http, url, part, dest.name, on_progress, should_cancel, proxies=proxies)
             _verify_digest(part, "sha256", sha256)
             _verify_digest(part, "sha1", sha1)
             if validate is not None:
@@ -108,16 +136,20 @@ def _fetch_to_part(
     display_name: str,
     on_progress: ProgressCallback | None,
     should_cancel: CancelCheck | None,
+    *,
+    proxies: dict[str, str] | None = None,
 ) -> None:
     resume_from = part.stat().st_size if part.exists() else 0
     headers = {"Range": f"bytes={resume_from}-"} if resume_from else {}
-    response = http.get(
-        url,
-        stream=True,
-        headers=headers,
-        timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
-        allow_redirects=True,
-    )
+    kwargs: dict = {
+        "stream": True,
+        "headers": headers,
+        "timeout": (CONNECT_TIMEOUT, READ_TIMEOUT),
+        "allow_redirects": True,
+    }
+    if proxies is not None:
+        kwargs["proxies"] = proxies
+    response = http.get(url, **kwargs)
     if resume_from and response.status_code == 200:
         # 服务器不支持 Range，从头下
         resume_from = 0

@@ -4,25 +4,35 @@ import shutil
 from pathlib import Path
 
 import psutil
-from PyQt5.QtCore import QEvent, QSize, QUrl
+from PyQt5.QtCore import QEvent, QSize, Qt, QUrl
 from PyQt5.QtGui import QColor, QDesktopServices, QIcon
 from PyQt5.QtWidgets import QApplication
 from qfluentwidgets import (
     FluentWindow,
     InfoBar,
     InfoBarPosition,
+    PushButton,
     SplashScreen,
 )
 
-from videocaptioner.config import ASSETS_PATH, CACHE_PATH, GITHUB_REPO_URL
+from videocaptioner.config import ASSETS_PATH, CACHE_PATH, GITHUB_REPO_URL, LOG_PATH, VERSION
 from videocaptioner.core.constant import INFOBAR_DURATION_FOREVER
-from videocaptioner.core.update import apply_update, can_self_update
+from videocaptioner.core.update import (
+    apply_update,
+    can_self_update,
+    cleanup_update_cache,
+    detect_version_transition,
+    install_root,
+    record_pending_update,
+)
 from videocaptioner.core.utils.cache import get_version_state_cache
+from videocaptioner.core.utils.crash import consume_pending_crash
 from videocaptioner.ui.common.app_icons import AppIcon
 from videocaptioner.ui.common.config import cfg
 from videocaptioner.ui.common.theme_tokens import BG_DARK, BG_LIGHT
 from videocaptioner.ui.components.app_dialog import ConfirmDialog
 from videocaptioner.ui.components.donate_dialog import DonateDialog
+from videocaptioner.ui.components.feedback_dialog import FeedbackDialog
 from videocaptioner.ui.components.sidebar import EXPANDED_WIDTH, Sidebar
 from videocaptioner.ui.components.update_center import UpdateCenter, UpdateDialog
 from videocaptioner.ui.i18n import tr
@@ -75,11 +85,14 @@ class MainWindow(FluentWindow):
         # 启动时后台检查更新；有新版时静默后台下载 + 点亮侧栏底部更新入口
         self.updateCenter = None
         self.updateCheckThread = None
-        self._check_updates()
 
         # 初始化导航界面
         self.initNavigation()
         self.splashScreen.finish()
+
+        # 版本升级感知 + 清理历史更新包残留 + 上次异常崩溃一键反馈 + 后台检查更新
+        self._handle_startup_lifecycle()
+        self._check_updates()
 
         # 检查系统依赖
         self._check_ffmpeg()
@@ -234,13 +247,78 @@ class MainWindow(FluentWindow):
         elif getattr(self, "_manual_update_check", False):
             self._on_up_to_date()
 
+    def bring_to_front(self) -> None:
+        """单实例被次进程唤醒时恢复最小化并置顶主窗口。"""
+        if self.windowState() & Qt.WindowMinimized:  # type: ignore[operator]
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _handle_startup_lifecycle(self) -> None:
+        """启动后处理：版本升级提示、清理旧更新包残留、检测上次未捕获崩溃。"""
+        root = install_root()
+        cleanup_update_cache(
+            CACHE_PATH / "update",
+            install_parent=root.parent if root is not None else None,
+        )
+
+        transition = detect_version_transition(VERSION)
+        if transition.is_upgrade:
+            body = transition.release_notes.splitlines()[0] if transition.release_notes else tr(
+                "app.update.upgraded_body",
+                prev=transition.previous_version,
+                version=transition.current_version,
+            )
+            InfoBar.success(
+                title=tr("app.update.upgraded_title", version=transition.current_version),
+                content=body,
+                isClosable=True,
+                position=InfoBarPosition.TOP,
+                duration=6000,
+                parent=self,
+            )
+
+        crash = consume_pending_crash(LOG_PATH)
+        if crash is not None:
+            bar = InfoBar.warning(
+                title=tr("app.crash.title"),
+                content=tr("app.crash.body"),
+                isClosable=True,
+                position=InfoBarPosition.TOP,
+                duration=12000,
+                parent=self,
+            )
+            btn = PushButton(tr("app.crash.send_feedback"))
+            prefill = f"[自动崩溃报告 v{crash.version or VERSION}]\n{crash.summary}\n\n{crash.traceback_text[:1500]}"
+
+            def _open_crash_feedback() -> None:
+                bar.close()
+                FeedbackDialog(self, initial_category="bug", initial_message=prefill).exec()
+
+            btn.clicked.connect(_open_crash_feedback)
+            bar.addWidget(btn)
+
     def _on_announcement(self, ann):
-        """展示线上公告（按 id 去重，只弹一次）。公告与是否有新版无关。"""
+        """展示线上公告（按 id 去重，只弹一次；支持可选跳转链接）。公告与是否有新版无关。"""
         cache = get_version_state_cache()
         key = f"announcement_shown_{ann.id}"
         if cache.get(key, default=False):
             return
         cache.set(key, True)
+        if ann.url:
+            dialog = ConfirmDialog(
+                ann.title or tr("app.announcement.title"),
+                ann.content,
+                self,
+                confirm_text=ann.action_label or tr("app.announcement.view_detail"),
+                cancel_text=tr("app.announcement.got_it"),
+                icon=AppIcon.DOCUMENT,
+            )
+            if dialog.exec():
+                QDesktopServices.openUrl(QUrl(ann.url))
+            return
         ConfirmDialog(
             ann.title or tr("app.announcement.title"),
             ann.content,
@@ -277,10 +355,11 @@ class MainWindow(FluentWindow):
         self.updateCenter.stateChanged.connect(self._sync_update_item)
         self.updateCenter.start()
         self._sync_update_item()
-        # 版本被封禁且能自更新：锁死整个应用，立即弹出说明，只留更新出路。不能自更新
-        # （开发态/pip/安装目录不可写）时不锁，否则把用户卡死在只能「前往下载」的死胡同。
-        if block and can_self_update():
-            self.stackedWidget.setEnabled(False)
+        # 版本被封禁：始终立即弹出封禁说明与更新/下载入口（避免只读目录/DMG/pip 静默忽略）。
+        # 仅在可自更新时锁死主界面，避免不能自更新的环境把用户卡在死胡同。
+        if block:
+            if can_self_update():
+                self.stackedWidget.setEnabled(False)
             self._open_update_dialog()
 
     def _sync_update_item(self):
@@ -330,7 +409,9 @@ class MainWindow(FluentWindow):
         )
 
     def _install_update(self, zip_path):
-        """下载完成、用户点「重启并安装」：启动 helper 替换并退出本进程。"""
+        """下载完成、用户点「重启并安装」：记录待展示的版本说明，启动原子换装 helper 并退出本进程。"""
+        if self.updateCenter is not None and self.updateCenter.info is not None:
+            record_pending_update(self.updateCenter.info.version, self.updateCenter.info.notes)
         try:
             apply_update(Path(zip_path))
         except Exception as exc:  # noqa: BLE001 — 安装失败提示用户手动更新

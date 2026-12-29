@@ -14,7 +14,7 @@
 端点写死在 [`videocaptioner/config.py`](../../videocaptioner/config.py) 的 `FEEDBACK_API_URL`：
 
 ```
-POST https://vc-feedback-backend.weifeng.workers.dev/api/feedback
+POST https://backend.videocaptioner.cn/api/feedback
 ```
 
 **不走环境变量、不走配置文件**。要换端点就改这个常量。客户端代码集中在

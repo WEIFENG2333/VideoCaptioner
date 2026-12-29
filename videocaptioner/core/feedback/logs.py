@@ -11,13 +11,16 @@ from videocaptioner.config import LOG_PATH
 from videocaptioner.core.feedback.models import FeedbackAttachment
 
 _LOG_FILE = LOG_PATH / "app.log"
+_CRASH_LOG_FILE = LOG_PATH / "crash.log"
 _MAX_TAIL_BYTES = 256 * 1024  # 最近日志尾部上限
+_MAX_CRASH_TAIL_BYTES = 64 * 1024  # 原生崩溃日志尾部上限
 
 # 打码顺序固定。Bearer/Basic 单独成条保留 scheme 便于可读，故键值对列表不含
 # authorization（否则会把 scheme 词二次吃成 ***）。base URL/endpoint 也算敏感，一并打码。
 _SCRUB_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._\-+/=]+"), r"\1 ***"),
     (re.compile(r"\bsk-[A-Za-z0-9._\-]{6,}"), "sk-***"),
+    (re.compile(r"\bpk-[A-Za-z0-9._\-]{16,}"), "pk-***"),
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"), "AIza***"),
     (
         re.compile(
@@ -47,19 +50,32 @@ def scrub_log_text(text: str) -> str:
     return text
 
 
-def collect_recent_logs() -> list[FeedbackAttachment]:
-    """读取 app.log 尾部并脱敏，返回一个 recent.log 附件；无日志或读失败返回 []。"""
+def _read_scrubbed_tail(path, filename: str, max_bytes: int) -> FeedbackAttachment | None:
     try:
-        size = _LOG_FILE.stat().st_size
-        with _LOG_FILE.open("rb") as fh:
-            if size > _MAX_TAIL_BYTES:
-                fh.seek(size - _MAX_TAIL_BYTES)
+        size = path.stat().st_size
+        if size <= 0:
+            return None
+        with path.open("rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
                 fh.readline()  # 丢弃截断处的半行，从完整行开始
             raw = fh.read()
     except OSError:
-        return []
+        return None
     text = scrub_log_text(raw.decode("utf-8", errors="replace"))
     data = text.encode("utf-8")
     if not data.strip():
-        return []
-    return [FeedbackAttachment(filename="recent.log", data=data, mime="text/plain")]
+        return None
+    return FeedbackAttachment(filename=filename, data=data, mime="text/plain")
+
+
+def collect_recent_logs() -> list[FeedbackAttachment]:
+    """读取 app.log（以及存在时的 crash.log）尾部并脱敏，返回日志附件列表。"""
+    attachments: list[FeedbackAttachment] = []
+    app_log = _read_scrubbed_tail(_LOG_FILE, "recent.log", _MAX_TAIL_BYTES)
+    if app_log is not None:
+        attachments.append(app_log)
+    crash_log = _read_scrubbed_tail(_CRASH_LOG_FILE, "crash.log", _MAX_CRASH_TAIL_BYTES)
+    if crash_log is not None:
+        attachments.append(crash_log)
+    return attachments

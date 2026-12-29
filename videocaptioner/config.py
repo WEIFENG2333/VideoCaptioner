@@ -32,7 +32,8 @@ FEEDBACK_URL = "https://github.com/WEIFENG2333/VideoCaptioner/issues"
 # 二进制仍在 GitHub Release，响应给直链；core/update 下载时自动加 ghproxy 镜像兜底 + 校验 sha256。
 UPDATE_CHECK_URL = "https://backend.videocaptioner.cn/api/update/check"
 # 用户反馈后端：客户端 multipart 提交到这里，后端写入飞书多维表格。端点写死，不走环境变量/配置。
-FEEDBACK_API_URL = "https://vc-feedback-backend.weifeng.workers.dev/api/feedback"
+# 走自定义域名 backend.videocaptioner.cn（与更新检查共用同一 Worker），避免 *.workers.dev 国内不可达。
+FEEDBACK_API_URL = "https://backend.videocaptioner.cn/api/feedback"
 
 # Detect where read-only bundled/source resources live.
 _PACKAGE_DIR = Path(__file__).parent

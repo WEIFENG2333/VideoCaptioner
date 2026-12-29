@@ -1,17 +1,19 @@
-"""下载更新包并在退出后替换+重启（onedir 运行中无法原地覆盖自身，故走 helper 脚本）。
+"""下载更新包并在退出后原子替换+重启（onedir 运行中无法原地覆盖自身，故走 helper 脚本）。
 
-- 下载：复用 core/download/downloader（镜像兜底 + 续传 + sha256 校验 + 进度 + 取消）。
-- 应用：解压到临时目录 → 写平台 helper（等本进程退出 → 换掉安装目录 → 重启）→ 由调用方退出应用。
-  Windows：替换 onedir 目录（VideoCaptioner/）；macOS：替换 .app 包并清 quarantine。
+- 下载：复用 core/download/downloader（镜像兜底 + 续传 + sha256 校验 + 进度 + 取消 + 系统代理）。
+- 应用：优先解压到安装目录同父级（确保同盘原子改名），写平台 helper：
+  等本进程退出 → 将旧目录改名备份（.vc-backup）→ 移入新目录 → 失败则立刻回滚备份 → 成功则清备份并重启。
+  Windows：替换 onedir 目录（VideoCaptioner/）并保留 Inno Setup 卸载器 unins000.*；
+  macOS：用 ditto 保留软链与签名、替换 .app 包并清 com.apple.quarantine。
 
 纯逻辑 + 子进程，无 PyQt 依赖（UI 通过 ui/thread/update_thread.py 接入）。
-真正的「替换运行中的自己」无法在单测里安全跑；helper 脚本生成与安装根定位是可测的。
 """
 
 from __future__ import annotations
 
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -22,6 +24,9 @@ from videocaptioner.core.update.client import UpdateInfo
 from videocaptioner.core.utils.logger import setup_logger
 
 logger = setup_logger("update_installer")
+
+STAGING_PREFIX = ".vc-update-staging-"
+BACKUP_SUFFIX = ".vc-backup"
 
 
 def is_frozen() -> bool:
@@ -47,7 +52,7 @@ def install_root() -> Path | None:
 
 
 def can_self_update() -> bool:
-    """frozen + 能定位安装根 + 该位置可写（不可写需提权，MVP 视为不可自更新）。"""
+    """frozen + 能定位安装根 + 该位置可写（不可写需提权，视为不可自更新）。"""
     root = install_root()
     return bool(root and os.access(root.parent, os.W_OK))
 
@@ -71,6 +76,13 @@ def download_update(
     )
 
 
+def _choose_staging_dir(target: Path, zip_path: Path, pid: int) -> Path:
+    """优先与 target 放同父目录，保证 move/mv 为同卷原子改名（避免 C:/D: 跨盘失败）。"""
+    if os.access(target.parent, os.W_OK):
+        return target.parent / f"{STAGING_PREFIX}{pid}"
+    return zip_path.parent / "staging"
+
+
 def _extract(zip_path: Path, into: Path) -> Path:
     """解压更新包，返回顶层产物路径（Windows: VideoCaptioner/；macOS: VideoCaptioner.app/）。"""
     into.mkdir(parents=True, exist_ok=True)
@@ -92,39 +104,84 @@ def _extract(zip_path: Path, into: Path) -> Path:
     raise FileNotFoundError(f"更新包结构异常，未找到 {want} 于 {into}")
 
 
-def _win_helper(new_dir: Path, target: Path, pid: int) -> str:
+def _win_helper(new_dir: Path, target: Path, pid: int, staging: Path | None = None) -> str:
+    """Windows 原子备份+回滚换装脚本：
+
+    1. 等待原进程退出（加文件锁释放重试，应对杀软/资源管理器短暂占用）。
+    2. 先将旧目录改名为 .vc-backup（绝不先 rmdir 删旧版），若始终被锁则放弃换装并拉回旧版。
+    3. 保留 Inno Setup 卸载器 unins000.* 到新目录。
+    4. 移入新目录；若失败立即把 .vc-backup 改回原名，确保永不变砖。
+    5. 成功后清理备份与临时目录并启动新版。
+    """
     exe = target / "VideoCaptioner.exe"
-    # Inno Setup 安装的副本带卸载器 unins000.exe/.dat；rmdir 会连它一起删，导致更新后
-    # 「卸载」入口失效。换装前把卸载器挪进新目录，move 时一并带回（便携版没有，if exist 跳过）。
+    backup = Path(f"{target}{BACKUP_SUFFIX}")
+    staging_cleanup = f'rmdir /s /q "{staging}" >nul 2>&1\r\n' if staging else ""
     return (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
-        f':wait\r\n'
+        "setlocal enabledelayedexpansion\r\n"
+        ":wait\r\n"
         f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n'
-        f'if exist "{target}\\unins000.exe" move /y "{target}\\unins000.*" "{new_dir}\\" >nul\r\n'
-        f'rmdir /s /q "{target}"\r\n'
-        f'move "{new_dir}" "{target}" >nul\r\n'
+        f'if exist "{backup}" rmdir /s /q "{backup}" >nul 2>&1\r\n'
+        "set RETRIES=0\r\n"
+        ":backup_loop\r\n"
+        f'move "{target}" "{backup}" >nul 2>&1\r\n'
+        "if not errorlevel 1 goto swap_new\r\n"
+        "set /a RETRIES+=1\r\n"
+        "if !RETRIES! GEQ 15 goto abort_keep_old\r\n"
+        "timeout /t 1 /nobreak >nul\r\n"
+        "goto backup_loop\r\n"
+        ":swap_new\r\n"
+        f'if exist "{backup}\\unins000.exe" copy /y "{backup}\\unins000.*" "{new_dir}\\" >nul 2>&1\r\n'
+        f'move "{new_dir}" "{target}" >nul 2>&1\r\n'
+        "if errorlevel 1 goto rollback\r\n"
+        f'rmdir /s /q "{backup}" >nul 2>&1\r\n'
+        f"{staging_cleanup}"
+        f'start "" "{exe}"\r\n'
+        '(goto) 2>nul & del "%~f0"\r\n'
+        ":rollback\r\n"
+        f'move "{backup}" "{target}" >nul 2>&1\r\n'
+        ":abort_keep_old\r\n"
+        f"{staging_cleanup}"
         f'start "" "{exe}"\r\n'
         '(goto) 2>nul & del "%~f0"\r\n'
     )
 
 
-def _unix_helper(new_app: Path, target: Path, pid: int, *, is_mac: bool) -> str:
+def _unix_helper(
+    new_app: Path,
+    target: Path,
+    pid: int,
+    *,
+    is_mac: bool,
+    staging: Path | None = None,
+) -> str:
+    """macOS/Linux 原子备份+回滚换装脚本。"""
+    backup = Path(f"{target}{BACKUP_SUFFIX}")
     relaunch = f'open "{target}"' if is_mac else f'"{target}/VideoCaptioner" &'
     quarantine = f'xattr -dr com.apple.quarantine "{target}" 2>/dev/null || true\n' if is_mac else ""
+    staging_cleanup = f'rm -rf "{staging}"\n' if staging else ""
     return (
         "#!/bin/bash\n"
+        "set -u\n"
         f"while kill -0 {pid} 2>/dev/null; do sleep 0.5; done\n"
-        f'rm -rf "{target}"\n'
-        f'mv "{new_app}" "{target}"\n'
-        f"{quarantine}"
+        f'rm -rf "{backup}"\n'
+        f'if mv "{target}" "{backup}"; then\n'
+        f'  if mv "{new_app}" "{target}"; then\n'
+        f'    rm -rf "{backup}"\n'
+        f"    {quarantine.strip()}\n"
+        "  else\n"
+        f'    mv "{backup}" "{target}" || true\n'
+        "  fi\n"
+        "fi\n"
+        f"{staging_cleanup}"
         f"{relaunch}\n"
         'rm -- "$0"\n'
     )
 
 
 def apply_update(zip_path: Path, *, staging_dir: Path | None = None) -> None:
-    """解压更新包并启动 helper（等本进程退出后替换安装目录并重启）。
+    """解压更新包并启动 helper（等本进程退出后原子替换安装目录并重启）。
 
     调用方必须在本函数返回后立即退出应用（QApplication.quit / sys.exit），
     否则 helper 会一直等待本进程结束。不能自更新（非 frozen / 不可写）时抛 RuntimeError。
@@ -132,16 +189,17 @@ def apply_update(zip_path: Path, *, staging_dir: Path | None = None) -> None:
     target = install_root()
     if target is None:
         raise RuntimeError("非打包运行，无法自更新")
-    staging = staging_dir or (zip_path.parent / "staging")
+    pid = os.getpid()
+    staging = staging_dir or _choose_staging_dir(target, zip_path, pid)
     if staging.exists():
         _rmtree(staging)
     new_artifact = _extract(zip_path, staging)
-    pid = os.getpid()
     system = platform.system()
 
     if system == "Windows":
-        helper = staging / "apply_update.cmd"
-        helper.write_text(_win_helper(new_artifact, target, pid), encoding="utf-8")
+        # Helper 脚本放在 staging 外（zip_path.parent），这样 staging 目录能被 helper 自身干净删掉
+        helper = zip_path.parent / f"apply_update_{pid}.cmd"
+        helper.write_text(_win_helper(new_artifact, target, pid, staging=staging), encoding="utf-8")
         subprocess.Popen(
             ["cmd", "/c", "start", "", "/min", str(helper)],
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -149,14 +207,15 @@ def apply_update(zip_path: Path, *, staging_dir: Path | None = None) -> None:
             close_fds=True,
         )
     else:
-        helper = staging / "apply_update.sh"
-        helper.write_text(_unix_helper(new_artifact, target, pid, is_mac=system == "Darwin"), encoding="utf-8")
+        helper = zip_path.parent / f"apply_update_{pid}.sh"
+        helper.write_text(
+            _unix_helper(new_artifact, target, pid, is_mac=system == "Darwin", staging=staging),
+            encoding="utf-8",
+        )
         helper.chmod(0o755)
         subprocess.Popen(["/bin/bash", str(helper)], start_new_session=True, close_fds=True)
     logger.info("update helper launched: %s → %s", new_artifact, target)
 
 
 def _rmtree(path: Path) -> None:
-    import shutil
-
     shutil.rmtree(path, ignore_errors=True)

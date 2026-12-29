@@ -664,8 +664,8 @@ UI 国际化是 **key-based gettext**，**只翻 UI（PyQt）；core 与 CLI 不
 应用内自动更新 + 公告：启动后台调**自建后端** `GET /api/update/check` → 拿 `block`（版本封禁）/
 `update`（新版）/`announcement`（公告）→ 有新版**静默后台自动下载**（带校验，对齐 Chrome/VS Code），
 同时点亮**侧栏底部更新入口**（accent 胶囊 + 角标圆点，文案随状态：下载中 NN% → 重启以更新 / 失败），
-点击弹详情弹窗（版本/说明/进度/状态化按钮）→「重启并安装」；公告按 id 弹一次。后端（飞书多维表格
-驱动）决定一切版本逻辑，客户端只渲染。**二进制仍在 GitHub Release**，响应给直链。契约见
+点击弹详情弹窗（版本/说明/进度/状态化按钮）→「重启并安装」；公告按 id 弹一次。后端（`WEIFENG2333/vc-backend`
+Cloudflare Worker，版本/封禁/公告配置直接维护在 `src/config/releases.ts`）决定一切版本逻辑，客户端只渲染。**二进制仍在 GitHub Release**，响应给直链。契约见
 `docs/dev/update-api.md`（与 vc-backend 的 `docs/update-api.md` 同步）。
 **业务在 `core/update`（无 PyQt），UI 只是薄壳。**
 
@@ -678,7 +678,7 @@ ui/thread/update_thread.py UpdateCheckThread（启动后台检查，resultReady/
 ui/components/update_center.py  UpdateCenter 状态机（available→downloading NN%→ready/failed，
                            start() 即静默后台下载）+ UpdateDialog 详情弹窗（弹窗只是视图，关掉下载照跑）
 ui/components/sidebar.py   UpdateSidebarItem：侧栏底部更新入口（默认隐藏，主窗口 _sync_update_item 驱动）
-scripts/register_release.py  发版时 POST /api/admin/release 登记新版（CI 跑，带 CI_RELEASE_TOKEN）
+scripts/register_release.py  发版时扫描构建产物 zip，生成 vc-backend/src/config/releases.ts 的 TS 配置片段
 ```
 
 硬规则：
@@ -693,9 +693,10 @@ scripts/register_release.py  发版时 POST /api/admin/release 登记新版（CI
   `pip` 后端返回 `update=null`（交给 `pip install -U`）。不再有 `VERSION.startswith("0.0.0")` 跳过。
 - **block = 锁死整个应用**：`block` 非空且 `can_self_update()` 时 main_window `stackedWidget.setEnabled(False)`
   + 立即弹更新弹窗（无「稍后」按钮），逼用户更新；不能自更新（dev/pip）时不锁、按钮变「前往下载」，避免卡死。
-- **CI 发版几乎零手工**：`tag + push` → build-desktop 构建上传 zip 到 Release → `register` job 跑
-  `register_release.py` POST `/api/admin/release` 登记（version/notes/各平台 url+sha256+size）。
-  封禁老版本/灰度/发公告改飞书表，无需重新发版。改产物命名要同步 `register_release.py` 的 `_platform_key`。
+- **发版与版本治理走代码配置（无飞书表依赖）**：`tag + push` → build-desktop 构建上传 zip 到 Release →
+  `release-snippet` job 跑 `register_release.py` 在构建摘要输出 `vc-backend/src/config/releases.ts` 可直接粘贴的
+  TypeScript 条目（含真实 url/sha256/size）。发新版/灰度放量/封禁老版本/发公告统一改 `vc-backend/src/config/releases.ts`
+  跑 `npm test && cf deploy` 即生效（10 秒全球上线，Git 留审计）。改产物命名要同步 `register_release.py` 的 `_platform_key`。
 - **安装器/dmg 只给人工首次下载，不参与自动更新**：`build_windows_installer.py`（Inno，per-user 装到
   `%LOCALAPPDATA%\Programs` → 可写、自更新照常）出 `*-setup.exe`；`build_macos_dmg.py`（ad-hoc 签名）
   出 `*.dmg`。自更新只拉 onedir-zip(Windows)/app-zip(macOS) 走 rm+mv 换装，`register_release.py` 只

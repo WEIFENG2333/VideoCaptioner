@@ -268,7 +268,13 @@ class UpdateDialog(AppDialog):
             QWidget#updateNotesHost {{ background: transparent; }}
             QLabel#updateNotesLabel {{ color: {palette.muted}; background: transparent; }}
             QLabel#updateStatusLabel {{ color: {palette.subtle}; background: transparent; }}
-            QLabel#updateBlockedLabel {{ color: {palette.danger_fg}; background: transparent; }}
+            QLabel#updateBlockedLabel {{
+                color: {palette.danger_fg};
+                background: {palette.danger_soft};
+                border: 1px solid {palette.danger};
+                border-radius: 9px;
+                padding: 10px 12px;
+            }}
             QScrollArea#updateNotesScroll QScrollBar:vertical {{
                 background: transparent; width: 8px; margin: 2px; border: none;
             }}

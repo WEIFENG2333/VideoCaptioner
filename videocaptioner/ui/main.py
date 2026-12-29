@@ -64,17 +64,17 @@ def _suppress_subprocess_console_windows():
 
 
 def main():
-    import traceback
-
     _suppress_qt_font_alias_warning()
     _suppress_subprocess_console_windows()
 
     from PyQt5.QtCore import Qt
     from PyQt5.QtWidgets import QApplication
 
-    from videocaptioner.config import I18N_PATH
+    from videocaptioner.config import I18N_PATH, LOG_PATH, VERSION
     from videocaptioner.core.utils.cache import disable_cache, enable_cache
+    from videocaptioner.core.utils.crash import install_crash_handlers
     from videocaptioner.core.utils.logger import setup_logger
+    from videocaptioner.ui.common.single_instance import SingleInstanceGuard
     from videocaptioner.ui.i18n import init as init_i18n
 
     # Suppress qfluentwidgets ad
@@ -99,14 +99,9 @@ def main():
     )
     os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = plugin_path
 
-    # Logger + global exception hook
+    # Logger + global crash handlers (sys.excepthook + threading.excepthook + faulthandler)
     logger = setup_logger("VideoCaptioner")
-
-    def exception_hook(exctype, value, tb):
-        logger.error("".join(traceback.format_exception(exctype, value, tb)))
-        sys.__excepthook__(exctype, value, tb)
-
-    sys.excepthook = exception_hook
+    install_crash_handlers(LOG_PATH, VERSION, logger=logger)
 
     # Cache
     if cfg.get(cfg.cache_enabled):
@@ -132,6 +127,19 @@ def main():
 
     app = QApplication(sys.argv)
     app.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)  # type: ignore
+
+    # 单实例保护：重复双击桌面图标时唤醒已有主窗口，防止双开争抢配置与缓存。
+    allow_multi = (
+        os.environ.get("VIDEOCAPTIONER_ALLOW_MULTI_INSTANCE") == "1"
+        or os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+    )
+    instance_guard: SingleInstanceGuard | None = None
+    if not allow_multi:
+        instance_guard = SingleInstanceGuard(parent=app)
+        if not instance_guard.try_acquire():
+            sys.exit(0)
+        app.aboutToQuit.connect(instance_guard.release)
+
     _install_app_font(app)
     setTheme(_to_qfluent_theme(cfg.themeMode.value))
     setThemeColor(cfg.themeColor.value)
@@ -145,6 +153,8 @@ def main():
     from videocaptioner.ui.view.main_window import MainWindow
 
     w = MainWindow()
+    if instance_guard is not None:
+        instance_guard.activated.connect(w.bring_to_front)
     w.show()
     sys.exit(app.exec_())
 

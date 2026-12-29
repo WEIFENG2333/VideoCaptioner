@@ -47,6 +47,7 @@ hiddenimports = [
     "PyQt5.QtCore",
     "PyQt5.QtGui",
     "PyQt5.QtWidgets",
+    "PyQt5.QtNetwork",
     "PyQt5.QtMultimedia",
     "PyQt5.QtMultimediaWidgets",
     "PyQt5.QtSvg",

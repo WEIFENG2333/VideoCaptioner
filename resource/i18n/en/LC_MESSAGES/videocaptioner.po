@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-07-20 02:09+0800\n"
+"POT-Creation-Date: 2026-12-29 22:46+0800\n"
 "PO-Revision-Date: 2026-06-21 23:08+0800\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -23,6 +23,18 @@ msgstr "Got it"
 
 msgid "app.announcement.title"
 msgstr "Announcement"
+
+msgid "app.announcement.view_detail"
+msgstr "View details"
+
+msgid "app.crash.body"
+msgstr "A scrubbed crash log was saved. Send feedback to help us fix it."
+
+msgid "app.crash.send_feedback"
+msgstr "Send feedback"
+
+msgid "app.crash.title"
+msgstr "Unexpected exit detected"
 
 msgid "app.ffmpeg.missing_body"
 msgstr ""
@@ -142,6 +154,12 @@ msgstr "Update available: {version}"
 
 msgid "app.update.up_to_date"
 msgstr "You're up to date"
+
+msgid "app.update.upgraded_body"
+msgstr "Upgraded from v{prev} to v{version}"
+
+msgid "app.update.upgraded_title"
+msgstr "Updated to v{version}"
 
 msgid "app.window_title"
 msgstr "Kaka Subtitle Assistant -- VideoCaptioner"
@@ -1960,6 +1978,9 @@ msgstr "Description too long (max 5000)"
 msgid "feedback.err.network"
 msgstr "Network error, please retry"
 
+msgid "feedback.err.rate_limited"
+msgstr "Too many submissions. Please try again in a minute."
+
 msgid "feedback.err.server"
 msgstr "Submit failed, please retry"
 
@@ -2003,6 +2024,9 @@ msgstr "Submitting…"
 
 msgid "feedback.success"
 msgstr "Got it — we'll look into this soon. Thanks for your feedback!"
+
+msgid "feedback.success_with_id"
+msgstr "Thanks! Feedback received (ID: {id})"
 
 msgid "feedback.title"
 msgstr "Feedback"
@@ -3686,7 +3710,9 @@ msgid "settings.translate_service.test"
 msgstr "Test Translation"
 
 msgid "settings.translate_service.test.desc"
-msgstr "Translate a short sentence with the current service to verify its network connection and configuration."
+msgstr ""
+"Translate a short sentence with the current service to verify its network"
+" connection and configuration."
 
 msgid "settings.translate_service.test_error"
 msgstr "Translation Test Error"
@@ -4679,3 +4705,4 @@ msgstr "Audio Track 1"
 
 msgid "workbench.drop.or"
 msgstr "or"
+

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-07-20 02:09+0800\n"
+"POT-Creation-Date: 2026-12-29 22:46+0800\n"
 "PO-Revision-Date: 2026-06-21 23:08+0800\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: zh_Hans\n"
@@ -23,6 +23,18 @@ msgstr "知道了"
 
 msgid "app.announcement.title"
 msgstr "公告"
+
+msgid "app.announcement.view_detail"
+msgstr "查看详情"
+
+msgid "app.crash.body"
+msgstr "已自动保留脱敏崩溃日志，欢迎一键反馈帮助定位修复"
+
+msgid "app.crash.send_feedback"
+msgstr "发送反馈"
+
+msgid "app.crash.title"
+msgstr "上次运行异常退出"
 
 msgid "app.ffmpeg.missing_body"
 msgstr "软件处理音视频文件时需要 FFmpeg，请先安装"
@@ -139,6 +151,12 @@ msgstr "发现新版本 {version}"
 
 msgid "app.update.up_to_date"
 msgstr "已是最新版本"
+
+msgid "app.update.upgraded_body"
+msgstr "已从 v{prev} 顺利升级到 v{version}"
+
+msgid "app.update.upgraded_title"
+msgstr "已更新至 v{version}"
 
 msgid "app.window_title"
 msgstr "卡卡字幕助手 -- VideoCaptioner"
@@ -1880,6 +1898,9 @@ msgstr "问题描述过长（最多 5000 字）"
 msgid "feedback.err.network"
 msgstr "网络错误，请稍后重试"
 
+msgid "feedback.err.rate_limited"
+msgstr "提交过于频繁，请 1 分钟后再试"
+
 msgid "feedback.err.server"
 msgstr "提交失败，请稍后重试"
 
@@ -1921,6 +1942,9 @@ msgstr "提交中…"
 
 msgid "feedback.success"
 msgstr "已收到，我们会尽快查看处理，感谢你的反馈！"
+
+msgid "feedback.success_with_id"
+msgstr "感谢反馈，我们已收到（编号：{id}）"
 
 msgid "feedback.title"
 msgstr "意见反馈"

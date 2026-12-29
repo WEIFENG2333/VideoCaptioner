@@ -14,10 +14,13 @@ def test_scrub_redacts_secrets():
         'DEBUG {"base_url": "https://api.private.example/v1"}\n'
         'ERROR ...:generateContent?key=AIzaSyD_realsecret_abcdefghijklmnop123\n'
         'INFO google configured with AIzaSyD-EXAMPLErealkeyshapevalue1234567\n'
+        'INFO siliconflow bare pk-abcdefghijklmnopqrstuvwxyz1234567890\n'
     )
     out = scrub_log_text(raw)
     assert "sk-abcDEF123456789" not in out
     assert "sk-proj-zzzz9999" not in out
+    assert "pk-abcdefghijklmnopqrstuvwxyz1234567890" not in out
+    assert "pk-***" in out
     assert "p4ssw0rd" not in out
     assert "Bearer ***" in out
     assert "***" in out
@@ -37,6 +40,7 @@ def test_collect_recent_logs_returns_scrubbed_tail(monkeypatch, tmp_path):
     log = tmp_path / "app.log"
     log.write_text("line1 Bearer sk-shouldberedacted0001\nline2 normal\n", encoding="utf-8")
     monkeypatch.setattr(logs_mod, "_LOG_FILE", log)
+    monkeypatch.setattr(logs_mod, "_CRASH_LOG_FILE", tmp_path / "missing-crash.log")
     items = collect_recent_logs()
     assert len(items) == 1
     att = items[0]
@@ -44,6 +48,21 @@ def test_collect_recent_logs_returns_scrubbed_tail(monkeypatch, tmp_path):
     text = att.data.decode("utf-8")
     assert "sk-shouldberedacted0001" not in text
     assert "line2 normal" in text
+
+
+def test_collect_recent_logs_includes_scrubbed_crash_log(monkeypatch, tmp_path):
+    log = tmp_path / "app.log"
+    crash = tmp_path / "crash.log"
+    log.write_text("normal log\n", encoding="utf-8")
+    crash.write_text("Fatal Python error: Segmentation fault pk-secretvalue1234567890\n", encoding="utf-8")
+    monkeypatch.setattr(logs_mod, "_LOG_FILE", log)
+    monkeypatch.setattr(logs_mod, "_CRASH_LOG_FILE", crash)
+    items = collect_recent_logs()
+    assert [a.filename for a in items] == ["recent.log", "crash.log"]
+    crash_text = items[1].data.decode("utf-8")
+    assert "Segmentation fault" in crash_text
+    assert "pk-secretvalue1234567890" not in crash_text
+    assert "pk-***" in crash_text
 
 
 def test_collect_recent_logs_tail_only(monkeypatch, tmp_path):
@@ -58,4 +77,5 @@ def test_collect_recent_logs_tail_only(monkeypatch, tmp_path):
 
 def test_collect_recent_logs_missing_file(monkeypatch, tmp_path):
     monkeypatch.setattr(logs_mod, "_LOG_FILE", tmp_path / "nope.log")
+    monkeypatch.setattr(logs_mod, "_CRASH_LOG_FILE", tmp_path / "nope-crash.log")
     assert collect_recent_logs() == []

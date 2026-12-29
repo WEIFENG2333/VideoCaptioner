@@ -5,8 +5,10 @@ on:
     paths:
       - "videocaptioner/**"
       - "resource/**"
-      - "scripts/build_desktop.py"
+      - "scripts/build_*.py"
       - "scripts/smoke_desktop.py"
+      - "scripts/register_release.py"
+      - "packaging/**"
       - "VideoCaptioner.spec"
       - "pyproject.toml"
       - "uv.lock"
@@ -75,7 +77,7 @@ jobs:
         run: uv run python scripts/build_macos_dmg.py
 
       # 便携 zip（自动更新的下载源）与安装器分开上传，各自独立下载。
-      # register job 按 desktop-* 通配收集，两者都会被登记。
+      # release-snippet job 仅收集 portable zip 生成 vc-backend 的 releases.ts 片段。
       - name: Upload portable artifact
         uses: actions/upload-artifact@v7
         with:
@@ -102,13 +104,14 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            gh release create "$TAG" --title "$TAG" --generate-notes || \
+            gh release view "$TAG" >/dev/null 2>&1
           gh release upload "$TAG" artifacts/* --clobber
 
-  # 所有平台产物上传完成后，把新版本登记到更新后端（飞书多维表格驱动）。
-  # 客户端启动调 /api/update/check 即可拿到；二进制仍在本 Release，后端只存下载地址 + 校验信息。
-  register:
-    name: Register release to update backend
+  # 所有平台产物上传完成后，生成可直接粘贴到 vc-backend/src/config/releases.ts 的版本条目。
+  # 更新后端已改为代码驱动配置（不走飞书多维表格或 CI token），粘贴后运行 `npm test && cf deploy` 即上线。
+  release-snippet:
+    name: Generate vc-backend release config snippet
     needs: desktop
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -119,23 +122,39 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install deps
-        run: pip install requests
-
-      - name: Download all desktop artifacts
+      - name: Download portable desktop zip artifacts
         uses: actions/download-artifact@v5
         with:
-          pattern: desktop-*
+          pattern: desktop-*-portable
           path: artifacts
           merge-multiple: true
 
-      - name: Register release
+      - name: Generate TypeScript snippet for vc-backend
         shell: bash
         env:
-          CI_RELEASE_TOKEN: ${{ secrets.CI_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
+          NOTES="$(gh release view "$TAG" --json body -q .body 2>/dev/null || true)"
           python scripts/register_release.py \
             --tag "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --artifacts artifacts
+            --artifacts artifacts \
+            --notes "$NOTES" \
+            --output release-entry.ts
+          {
+            echo "## vc-backend \`src/config/releases.ts\` 配置片段"
+            echo ""
+            echo "复制下面条目粘贴到 \`WEIFENG2333/vc-backend\` 的 \`RELEASES\` 数组，运行 \`npm test && cf deploy\` 生效："
+            echo ""
+            echo '```ts'
+            cat release-entry.ts
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release snippet artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: vc-backend-release-snippet
+          path: release-entry.ts
+          retention-days: 14

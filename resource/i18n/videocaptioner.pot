@@ -4,6 +4,18 @@ msgstr ""
 msgid "app.announcement.title"
 msgstr ""
 
+msgid "app.announcement.view_detail"
+msgstr ""
+
+msgid "app.crash.body"
+msgstr ""
+
+msgid "app.crash.send_feedback"
+msgstr ""
+
+msgid "app.crash.title"
+msgstr ""
+
 msgid "app.ffmpeg.missing_body"
 msgstr ""
 
@@ -113,6 +125,12 @@ msgid "app.update.title"
 msgstr ""
 
 msgid "app.update.up_to_date"
+msgstr ""
+
+msgid "app.update.upgraded_body"
+msgstr ""
+
+msgid "app.update.upgraded_title"
 msgstr ""
 
 msgid "app.window_title"
@@ -1849,6 +1867,9 @@ msgstr ""
 msgid "feedback.err.network"
 msgstr ""
 
+msgid "feedback.err.rate_limited"
+msgstr ""
+
 msgid "feedback.err.server"
 msgstr ""
 
@@ -1889,6 +1910,9 @@ msgid "feedback.submitting"
 msgstr ""
 
 msgid "feedback.success"
+msgstr ""
+
+msgid "feedback.success_with_id"
 msgstr ""
 
 msgid "feedback.title"
