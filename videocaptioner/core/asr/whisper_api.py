@@ -63,24 +63,48 @@ class WhisperAPI(BaseASR):
 
     def _make_segments(self, resp_data: dict) -> List[ASRDataSeg]:
         """Convert API response to segments."""
-        if self.need_word_time_stamp and "words" in resp_data:
+        words = resp_data.get("words") or []
+        segments = resp_data.get("segments") or []
+        if self.need_word_time_stamp and words:
             return [
                 ASRDataSeg(
                     text=word["word"],
                     start_time=int(float(word["start"]) * 1000),
                     end_time=int(float(word["end"]) * 1000),
                 )
-                for word in resp_data["words"]
+                for word in words
             ]
-        else:
+        if segments:
             return [
                 ASRDataSeg(
                     text=seg["text"].strip(),
                     start_time=int(float(seg["start"]) * 1000),
                     end_time=int(float(seg["end"]) * 1000),
                 )
-                for seg in resp_data["segments"]
+                for seg in segments
             ]
+        if words:
+            return [
+                ASRDataSeg(
+                    text=word["word"],
+                    start_time=int(float(word["start"]) * 1000),
+                    end_time=int(float(word["end"]) * 1000),
+                )
+                for word in words
+            ]
+        # 部分 OpenAI 兼容端点（如 SiliconFlow SenseVoiceSmall / gpt-4o-transcribe）
+        # 只返回顶层 text（不含 segments）；用上报时长兜底为单段，避免 KeyError。
+        text = str(resp_data.get("text") or "").strip()
+        if not text:
+            return []
+        duration_sec = resp_data.get("duration")
+        if duration_sec is None and isinstance(resp_data.get("usage"), dict):
+            duration_sec = resp_data["usage"].get("seconds")
+        try:
+            end_ms = max(1000, int(float(duration_sec) * 1000)) if duration_sec else 3000
+        except (TypeError, ValueError):
+            end_ms = 3000
+        return [ASRDataSeg(text=text, start_time=0, end_time=end_ms)]
 
     def _get_key(self) -> str:
         """Get cache key including model and language."""
@@ -95,10 +119,16 @@ class WhisperAPI(BaseASR):
             if not self.base_url:
                 raise ValueError("Whisper BASE_URL must be set")
 
+            raw = self.file_binary or b""
+            if raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+                file_tuple = ("audio.wav", raw, "audio/wav")
+            else:
+                file_tuple = ("audio.mp3", raw, "audio/mpeg")
+
             api_kwargs: dict[str, Any] = {
                 "model": self.model,
                 "response_format": "verbose_json",
-                "file": ("audio.mp3", self.file_binary or b"", "audio/mp3"),
+                "file": file_tuple,
                 "prompt": self.prompt,
                 "timestamp_granularities": ["word", "segment"],
             }

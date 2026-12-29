@@ -100,5 +100,6 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            gh release create "$TAG" --title "$TAG" --generate-notes || \
+            gh release view "$TAG" >/dev/null 2>&1
           gh release upload "$TAG" dist/* --clobber

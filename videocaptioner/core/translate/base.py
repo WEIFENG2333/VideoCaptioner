@@ -30,6 +30,9 @@ class BaseTranslator(ABC):
         self.is_running = True
         self.update_callback = update_callback
         self.executor = None
+        # Providers that intentionally keep per-item failures non-fatal expose
+        # the latest cause here so diagnostics can still give actionable text.
+        self.last_error = ""
         self._cache = get_translate_cache()
 
         self._init_thread_pool()
@@ -94,6 +97,14 @@ class BaseTranslator(ABC):
             try:
                 result = future.result()
                 translated_list.extend(result)
+                # 逐条容错的翻译器（Bing/Google）失败时返回空译文而非抛异常，
+                # 必须计入 failed_count，否则全部失败仍静默返回空字幕。
+                failed_count += sum(
+                    1
+                    for item in result
+                    if (item.original_text or "").strip()
+                    and not (item.translated_text or "").strip()
+                )
             except Exception as e:
                 logger.error(f"Translation chunk failed: {e}")
                 failed_count += len(future_to_chunk[future])
@@ -103,9 +114,10 @@ class BaseTranslator(ABC):
         if failed_count > 0 and total_segments > 0:
             fail_rate = failed_count / total_segments
             if fail_rate >= 0.5:
+                detail = f" ({self.last_error})" if self.last_error else ""
                 raise RuntimeError(
                     f"Translation failed: {failed_count}/{total_segments} segments failed "
-                    f"({fail_rate:.0%}). Check your API key and network connection."
+                    f"({fail_rate:.0%}){detail}. Check your API key and network connection."
                 )
             elif failed_count > 0:
                 logger.warning(f"Translation partially failed: {failed_count}/{total_segments} segments")
@@ -139,7 +151,10 @@ class BaseTranslator(ABC):
             if self.update_callback:
                 self.update_callback(result)
 
-            self._cache.set(cache_key, result, expire=86400 * 7)
+            # 仅缓存成功翻译（每条都有译文）。失败/空结果不入缓存，否则一次临时故障
+            # 会把空翻译污染缓存 7 天，之后静默返回无译文。
+            if result and all((item.translated_text or "").strip() for item in result):
+                self._cache.set(cache_key, result, expire=86400 * 7)
             return result
 
         except Exception as e:
