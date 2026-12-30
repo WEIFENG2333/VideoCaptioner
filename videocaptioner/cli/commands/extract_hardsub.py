@@ -64,7 +64,10 @@ def run(args: Namespace, config: dict) -> int:
         str(video_path), mode=mode, lang=lang, roi=roi, roi_is_manual=bool(roi)
     )
     engine = create_rapidocr(
-        lang=cfg.lang, ocr_version=cfg.ocr_version, model_type=cfg.model_type
+        lang=cfg.lang,
+        ocr_version=cfg.ocr_version,
+        model_type=cfg.model_type,
+        threads=cfg.threads,
     )
 
     if roi is None and not getattr(args, "no_auto_region", False):
@@ -95,7 +98,10 @@ def run(args: Namespace, config: dict) -> int:
     # 提取用 768 引擎（比区域检测的 960 快、质量不降）。
     from videocaptioner.core.hardsub.pipeline import EXTRACT_DET_LIMIT
     extract_engine = create_rapidocr(
-        lang=cfg.lang, ocr_version=cfg.ocr_version, model_type=cfg.model_type,
+        lang=cfg.lang,
+        ocr_version=cfg.ocr_version,
+        model_type=cfg.model_type,
+        threads=cfg.threads,
         det_limit_side_len=EXTRACT_DET_LIMIT,
     )
     try:

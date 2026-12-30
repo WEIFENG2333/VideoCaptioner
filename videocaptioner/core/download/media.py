@@ -87,15 +87,50 @@ class MediaDownloader:
         """执行下载（或 probe），返回 (视频路径, 字幕路径或 None)。
 
         匿名/cookies.txt 失败且像登录态问题时，自动按浏览器登录态阶梯
-        重试；全部失败抛带可行动提示的 RuntimeError。
+        重试；B 站若仍被网页端 412 风控拦截，自动退回公开 JSON API +
+        备用 CDN 直链下载；全部失败抛带可行动提示的 RuntimeError。
         """
-        result, _used_browser = net.run_with_browser_cookie_fallback(
-            self.url,
-            self._download_any,
-            on_attempt=lambda title: self._on_progress(0, f"读取 {title} 登录态重试"),
-            cancel_check=self._cancel_check,
-        )
-        return result
+        try:
+            result, _used_browser = net.run_with_browser_cookie_fallback(
+                self.url,
+                self._download_any,
+                on_attempt=lambda title: self._on_progress(0, f"读取 {title} 登录态重试"),
+                cancel_check=self._cancel_check,
+            )
+            return result
+        except Exception as exc:
+            self._cancel_check()
+            if net.is_bilibili_url(self.url) and self._is_bilibili_412(exc):
+                logger.warning("B 站网页端被 412 拦截，回退公开 JSON API 直链下载")
+                try:
+                    from videocaptioner.core.download.bilibili import download_bilibili_via_api
+
+                    return download_bilibili_via_api(
+                        self.url,
+                        self.target_dir,
+                        probe_only=self.probe_only,
+                        max_height=self.max_height,
+                        on_progress=self._on_progress,
+                        on_stats=self._on_stats,
+                        on_media=self._on_media,
+                        on_probed=self._on_probed,
+                        cancel_check=self._cancel_check,
+                    )
+                except Exception as api_exc:
+                    self._cancel_check()
+                    logger.warning("B 站 JSON API 回退也失败: %s", api_exc)
+            raise
+
+    @staticmethod
+    def _is_bilibili_412(exc: BaseException) -> bool:
+        """判断异常链里是否包含 B 站 412 风控错误（兼容包装后的友好提示）。"""
+        cur: Optional[BaseException] = exc
+        while cur is not None:
+            msg = str(cur).lower()
+            if "412" in msg or "风控" in msg:
+                return True
+            cur = cur.__cause__
+        return False
 
     # ----- 站点专属回退 -----
 

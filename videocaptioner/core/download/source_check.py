@@ -33,7 +33,7 @@ DOWNLOAD_SOURCES: tuple[DownloadSource, ...] = (
     DownloadSource(
         key="bilibili",
         title="哔哩哔哩",
-        probe_url="https://www.bilibili.com/video/BV1GJ411x7h7",
+        probe_url="https://www.bilibili.com/video/BV1xx411c7mD",
         fix_hint="检查网络后重试；若提示风控（412），先在浏览器中登录哔哩哔哩，或导出 cookies.txt 到应用数据目录。",
     ),
 )
@@ -84,8 +84,9 @@ def check_download_source(
 ) -> SourceCheckResult:
     """真实解析一条稳定公开链接，验证该站点当前可用。
 
-    匿名被风控时按真实下载的回退阶梯试浏览器登录态；兜底能解析就算
-    可用（只是提示走了登录态），全部失败才是真不可用。
+    匿名被风控时按真实下载的回退阶梯试浏览器登录态；B 站网页端 412 且无
+    浏览器登录态时同步验证 JSON API 回退（与 MediaDownloader 保持同源）；
+    全部失败才是真不可用。
     """
     try:
         title, used_browser = net.run_with_browser_cookie_fallback(
@@ -93,6 +94,16 @@ def check_download_source(
             lambda browser: _probe_title(source.probe_url, timeout, browser),
         )
     except Exception as exc:  # noqa: BLE001 —— 阶梯已收敛为可行动提示
+        if net.is_bilibili_url(source.probe_url) and ("412" in str(exc) or "风控" in str(exc)):
+            try:
+                from videocaptioner.core.download.bilibili import probe_bilibili_title
+
+                title = probe_bilibili_title(source.probe_url, timeout=timeout)
+                return SourceCheckResult(
+                    source.key, source.title, True, f"{title}（已通过公开接口验证）"
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return SourceCheckResult(source.key, source.title, False, str(exc))
     detail = title if not used_browser else f"{title}（已通过 {used_browser} 登录态验证）"
     return SourceCheckResult(source.key, source.title, True, detail)

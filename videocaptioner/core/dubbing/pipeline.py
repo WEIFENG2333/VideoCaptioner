@@ -135,6 +135,7 @@ class DubbingPipeline:
                 str(out_audio),
                 output_video_path,
                 mix_original_audio=self.config.mix_original_audio,
+                duck_original_audio=self.config.duck_original_audio,
                 original_audio_volume=self.config.original_audio_volume,
                 dubbed_audio_volume=1.0,
             )

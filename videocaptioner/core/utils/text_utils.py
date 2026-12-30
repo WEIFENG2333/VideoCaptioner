@@ -12,10 +12,11 @@ import re
 _NO_SPACE_LANGUAGES = r"[\u4e00-\u9fff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u0900-\u0dff]"
 
 # 需要空格分隔的语言（按单词计数）
-# 包括: 拉丁字母、西里尔字母、希腊字母、阿拉伯字母、希伯来字母、泰文
-_SPACE_SEPARATED_LANGUAGES = (
-    r"^[a-zA-Z0-9\'\u0400-\u04ff\u0370-\u03ff\u0600-\u06ff\u0590-\u05ff\u0e00-\u0e7f]+$"
+# 包括: 拉丁字母、西里尔字母、希腊字母、阿拉伯字母、希伯来字母、泰文，以及含连字符的复合词/数值范围（如 20-50、GPT-4）
+_SPACE_SEPARATED_TOKEN = (
+    r"[a-zA-Z0-9\'\u0400-\u04ff\u0370-\u03ff\u0600-\u06ff\u0590-\u05ff\u0e00-\u0e7f]+"
 )
+_SPACE_SEPARATED_LANGUAGES = rf"^{_SPACE_SEPARATED_TOKEN}(?:-{_SPACE_SEPARATED_TOKEN})*$"
 
 
 def is_pure_punctuation(text: str) -> bool:
