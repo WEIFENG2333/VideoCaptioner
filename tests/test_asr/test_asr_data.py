@@ -456,6 +456,37 @@ class TestFileIOEdgeCases:
             assert [seg.text for seg in loaded.segments] == ["今天天气", "怎么样"]
             assert loaded.segments[0].start_time == 200
 
+    @pytest.mark.parametrize("with_cue_ids", [False, True])
+    def test_load_vtt_with_class_span_keeps_all_cues(self, tmp_path, with_cue_ids):
+        """A WebVTT class span alone does not identify YouTube word timestamps."""
+        first_id = "cue-a\n" if with_cue_ids else ""
+        second_id = "cue-b\n" if with_cue_ids else ""
+        path = tmp_path / "styled.vtt"
+        path.write_text(
+            "WEBVTT\n\n"
+            f"{first_id}00:00:01.000 --> 00:00:02.000\n<c>Hello</c>\n\n"
+            f"{second_id}00:00:03.000 --> 00:00:04.000\nWorld\n",
+            encoding="utf-8",
+        )
+        loaded = ASRData.from_subtitle_file(str(path))
+        assert [(seg.text, seg.start_time, seg.end_time) for seg in loaded.segments] == [
+            ("Hello", 1000, 2000),
+            ("World", 3000, 4000),
+        ]
+
+    def test_load_youtube_vtt_keeps_word_timestamps(self, tmp_path):
+        path = tmp_path / "word-timed.vtt"
+        path.write_text(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n"
+            "Hello<00:00:01.500><c> world</c>\n",
+            encoding="utf-8",
+        )
+        loaded = ASRData.from_subtitle_file(str(path))
+        assert [(seg.text, seg.start_time, seg.end_time) for seg in loaded.segments] == [
+            ("Hello", 1000, 1500),
+            ("world", 1500, 2000),
+        ]
+
     def test_save_supports_every_transcribe_output_format(self):
         """转录输出格式枚举里的每种格式（含 All 展开）都必须能落盘"""
         from videocaptioner.core.entities import TranscribeOutputFormatEnum

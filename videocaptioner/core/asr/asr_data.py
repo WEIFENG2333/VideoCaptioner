@@ -561,7 +561,9 @@ class ASRData:
         if suffix == ".srt":
             return ASRData.from_srt(content)
         elif suffix == ".vtt":
-            if "<c>" in content:
+            # A class span is valid in ordinary WebVTT too; only use the
+            # YouTube word parser when the file also has inline timestamps.
+            if "<c>" in content and re.search(r"<\d{2}:\d{2}:\d{2}\.\d{3}>", content):
                 return ASRData.from_youtube_vtt(content)
             return ASRData.from_vtt(content)
         elif suffix == ".ass":
