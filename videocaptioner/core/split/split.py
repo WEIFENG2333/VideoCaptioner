@@ -69,16 +69,22 @@ def preprocess_segments(
     Returns:
         处理后的Segments列表
     """
+    filtered = [seg for seg in segments if not is_pure_punctuation(seg.text)]
     new_segments = []
-    for seg in segments:
-        if not is_pure_punctuation(seg.text):
-            text = seg.text.strip()
-            # 检查是否为需要空格分隔的语言（不包括CJK）
-            if is_space_separated_language(text):
-                if need_lower:
-                    text = text.lower()
-                seg.text = text + " "
-            new_segments.append(seg)
+    for idx, seg in enumerate(filtered):
+        text = seg.text.strip()
+        # 检查是否为需要空格分隔的语言（不包括CJK）
+        if is_space_separated_language(text):
+            if need_lower:
+                text = text.lower()
+            # 中文语境里的数字/范围词（如 "20-50" 后紧跟 "公斤"）不强插尾空格，
+            # 英文语境（后跟英文词如 "20-50 kg"）仍正常补空格。
+            next_is_cjk = (
+                idx + 1 < len(filtered) and is_mainly_cjk(filtered[idx + 1].text.strip())
+            )
+            is_numeric_token = all(ch.isdigit() or ch == "-" for ch in text)
+            seg.text = text if (is_numeric_token and next_is_cjk) else text + " "
+        new_segments.append(seg)
     return new_segments
 
 

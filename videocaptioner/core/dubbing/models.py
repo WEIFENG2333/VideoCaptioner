@@ -86,6 +86,7 @@ class DubbingConfig:
     llm_api_base: str = ""
     llm_model: str = ""
     mix_original_audio: bool = False
+    duck_original_audio: bool = False
     original_audio_volume: float = 0.25
     dubbed_audio_volume: float = 1.0
 

@@ -723,14 +723,17 @@ def _build_cli_overrides(args: argparse.Namespace) -> dict:
     if getattr(args, "mix_original_audio", False):
         _set("dubbing.mix_original_audio", True)
     audio_mode = getattr(args, "audio_mode", None)
+    explicit_orig_vol = getattr(args, "original_audio_volume", None)
     if audio_mode == "replace":
         _set("dubbing.mix_original_audio", False)
     elif audio_mode == "mix":
         _set("dubbing.mix_original_audio", True)
-        _set("dubbing.original_audio_volume", 0.25)
+        if explicit_orig_vol is None:
+            _set("dubbing.original_audio_volume", 0.25)
     elif audio_mode == "duck":
         _set("dubbing.mix_original_audio", True)
-        _set("dubbing.original_audio_volume", 0.12)
+        if explicit_orig_vol is None:
+            _set("dubbing.original_audio_volume", 0.35)
 
     # Output
     _set("output.format", getattr(args, "format", None))

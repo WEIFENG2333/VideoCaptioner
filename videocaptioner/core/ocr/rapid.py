@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Optional
 
 import numpy as np
@@ -14,6 +15,11 @@ from videocaptioner.core.ocr.base import BBox, OcrEngine, OcrError, OcrLine, bbo
 from videocaptioner.core.utils.logger import setup_logger
 
 logger = setup_logger("ocr_rapid")
+
+
+def _default_onnx_threads() -> int:
+    """限制 ONNXRuntime intra-op 线程数：高核机器默认开满全部核会在小图推理上严重线程争用。"""
+    return min(4, max(1, os.cpu_count() or 4))
 
 
 def _silence_rapidocr_logs() -> None:
@@ -44,10 +50,10 @@ class RapidOcrEngine(OcrEngine):
         self._ocr_version = ocr_version
         self._model_type = model_type
         self._text_score = text_score
-        # 检测输入最长边上限。区域检测需 960（缩放帧上找居中段对分辨率敏感，过小会误并卡片标题进字幕带）；
-        # 提取阶段 ROI 已贴字幕、字号大，用 768 更快且质量不降。
+        # 检测输入最长边上限。必须显式设 Det.limit_type="max"，否则 RapidOCR 默认
+        # "min" 会把 67px 高的宽窄字幕 ROI 放大 11 倍到 768×7936，耗时暴涨 ~10x 且截断长行。
         self._det_limit_side_len = det_limit_side_len
-        # 0 表示不指定（RapidOCR 默认 -1 = 自动用全部核）；>0 时限制线程数。
+        # 0 表示自动（上限 4 线程，避开高核机器线程争用）；>0 时按调用方指定。
         self._threads = intra_op_num_threads
         self._engine = None  # 懒加载
 
@@ -70,18 +76,20 @@ class RapidOcrEngine(OcrEngine):
         det_lang = getattr(LangDet, _DET_LANG.get(self._lang, "multi").upper(), LangDet.MULTI)
         version = OCRVersion.PPOCRV5 if "v5" in self._ocr_version.lower() else OCRVersion.PPOCRV4
         model = ModelType.SERVER if self._model_type == "server" else ModelType.MOBILE
+        threads = self._threads if self._threads > 0 else _default_onnx_threads()
         params: dict = {
             "Global.text_score": self._text_score,
             "Det.lang_type": det_lang,
             "Det.ocr_version": version,
             "Det.model_type": model,
+            "Det.limit_type": "max",
             "Det.limit_side_len": self._det_limit_side_len,
             "Rec.lang_type": rec_lang,
             "Rec.ocr_version": version,
             "Rec.model_type": model,
+            "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
         }
-        if self._threads > 0:
-            params["EngineConfig.onnxruntime.intra_op_num_threads"] = self._threads
         # RapidOCR 在构造里会把自己的 logger 设回 INFO，预先 setLevel 压不住——构造期间全局禁掉
         # INFO 及以下，构造后再把它的 logger 钉到 ERROR（管住后续每帧识别的噪音）。
         logging.disable(logging.INFO)
