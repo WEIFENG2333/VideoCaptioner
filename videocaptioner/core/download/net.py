@@ -61,12 +61,15 @@ def fetch_bilibili_buvid(timeout: int = 8) -> dict[str, str]:
     （yt-dlp#9119），匿名解析/下载前注入即可通过。失败返回空 dict，
     调用方按"没有缓解手段"继续。
     """
+    spi_url = "https://api.bilibili.com/x/frontend/finger/spi"
     request = urllib.request.Request(
-        "https://api.bilibili.com/x/frontend/finger/spi",
+        spi_url,
         headers={"User-Agent": _BROWSER_UA, "Referer": "https://www.bilibili.com/"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        # B 站直连绕开海外全局代理，降低触发 412 风控的概率
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=timeout) as response:
             payload = json.load(response)
         data = payload.get("data") or {}
         cookies = {}

@@ -17,6 +17,7 @@ import platform
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -324,16 +325,19 @@ def install_asset(
     if asset.archive:
         if on_phase is not None:
             on_phase("正在解压…")
+        rel_main = Path(asset.executables[0].replace("\\", "/"))
         if asset.extract == "tree":
-            placed = _extract_tree(download_dest, bin_path)
+            placed = _install_tree_archive(download_dest, rel_main, display_name, bin_path)
         else:
             placed = _extract_runtime_files(download_dest, asset.executables, bin_path)
-        download_dest.unlink(missing_ok=True)  # 解压完删压缩包，省空间
-        main = bin_path / asset.executables[0]
-        if not main.exists():
-            raise RuntimeError(f"{display_name} 安装失败：压缩包里没有 {asset.executables[0]}")
+            main_candidate = bin_path / rel_main
+            if not main_candidate.is_file() or main_candidate.stat().st_size == 0:
+                raise RuntimeError(f"{display_name} 安装失败：压缩包里没有 {asset.executables[0]}")
+        download_dest.unlink(missing_ok=True)  # 解压校验通过后再删压缩包，避免失败重下
+        main = bin_path / rel_main
     else:
-        main = bin_path / asset.executables[0]
+        rel_main = Path(asset.executables[0].replace("\\", "/"))
+        main = bin_path / rel_main
         try:
             os.replace(download_dest, main)
         except OSError:
@@ -350,14 +354,58 @@ def install_asset(
     # 给可执行文件补 +x（动态库不必，但 chmod 也无害）
     for path in placed:
         _make_executable(path)
+    _prepend_to_path(main.parent)
     logger.info("%s 已安装：%s", display_name, f"{len(placed)} 个文件")
     return main
+
+
+def _prepend_to_path(directory: Path) -> None:
+    """将新安装的程序目录前置到当前进程 PATH，无需重启即可被发现。"""
+    dir_str = str(directory)
+    current = os.environ.get("PATH", "")
+    parts = current.split(os.pathsep) if current else []
+    if dir_str not in parts:
+        os.environ["PATH"] = f"{dir_str}{os.pathsep}{current}" if current else dir_str
+
+
+def _install_tree_archive(
+    archive: Path, rel_main: Path, display_name: str, bin_path: Path
+) -> list[Path]:
+    """先解压到同盘临时目录校验主程序有效，再替换落盘，防止失败留下 0 字节残文件。"""
+    staging = Path(tempfile.mkdtemp(prefix=".extract-", dir=bin_path))
+    try:
+        _extract_tree(archive, staging)
+        staged_main = staging / rel_main
+        if not staged_main.is_file() or staged_main.stat().st_size == 0:
+            raise RuntimeError(
+                f"{display_name} 安装失败：压缩包里缺少有效可执行文件 {rel_main}"
+            )
+        placed: list[Path] = []
+        for entry in list(staging.iterdir()):
+            target = bin_path / entry.name
+            if target.exists() or target.is_symlink():
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+            shutil.move(str(entry), str(target))
+            if target.is_dir():
+                placed.extend(p for p in target.rglob("*") if p.is_file())
+            else:
+                placed.append(target)
+        return placed
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _is_shared_lib(name: str) -> bool:
     """是否是运行所需的动态库（随可执行一起取出，否则 Windows 上缺 dll 跑不起来）。"""
     low = name.lower()
     return low.endswith((".dll", ".dylib", ".so")) or ".so." in low
+
+
+_SEVENZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
+_SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def _validate_archive(path: Path) -> None:
@@ -368,25 +416,152 @@ def _validate_archive(path: Path) -> None:
     # an unknown archive type.
     archive_name = path.name[:-5] if path.name.lower().endswith(".part") else path.name
     if Path(archive_name).suffix.lower() == ".7z":
-        import py7zr
-
-        if not py7zr.is_7zfile(path):
+        try:
+            with open(path, "rb") as fh:
+                header = fh.read(len(_SEVENZIP_MAGIC))
+        except OSError as exc:
+            raise DownloadError(f"{path.name}: 无法读取压缩包（{exc}）") from exc
+        if header != _SEVENZIP_MAGIC:
             raise DownloadError(f"{path.name}: 下载内容不是有效压缩包（镜像可能已失效）")
         return
     if not (zipfile.is_zipfile(path) or tarfile.is_tarfile(path)):
         raise DownloadError(f"{path.name}: 下载内容不是有效压缩包（镜像可能已失效）")
 
 
-def _extract_tree(archive: Path, dest_dir: Path) -> list[Path]:
-    """全量解压并保留目录结构（Faster-Whisper-XXL 等 exe 依赖同级数据目录的包）。"""
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    if archive.suffix.lower() == ".7z":
+def _find_7z_executable() -> Optional[str]:
+    """查找本机 7-Zip 可执行文件：自带 bin → 用户 bin → PATH → Windows 标准安装目录。"""
+    for name in ("7z", "7za", "7zr", "7zz"):
+        found = find_binary(name)
+        if found:
+            return found
+    if os.name == "nt":
+        program_dirs = [
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            os.environ.get("LOCALAPPDATA", ""),
+        ]
+        for base in program_dirs:
+            if not base:
+                continue
+            cand = Path(base) / "7-Zip" / "7z.exe"
+            if cand.is_file() and cand.stat().st_size > 0:
+                return str(cand)
+    return None
+
+
+def _find_bsdtar_executable() -> Optional[str]:
+    """查找支持 7z（含 BCJ2）的 bsdtar/libarchive（Windows 10/11 System32 自带 tar.exe）。"""
+    candidates: list[str] = []
+    if os.name == "nt":
+        sys_tar = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "tar.exe"
+        if sys_tar.is_file():
+            candidates.append(str(sys_tar))
+    for name in ("bsdtar", "tar"):
+        found = shutil.which(name)
+        if found and found not in candidates:
+            candidates.append(found)
+    for cand in candidates:
+        try:
+            proc = subprocess.run(
+                [cand, "--version"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=_SUBPROCESS_FLAGS,
+            )
+            banner = f"{proc.stdout}\n{proc.stderr}".lower()
+            if "bsdtar" in banner or "libarchive" in banner:
+                return cand
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
+def _clear_dir(path: Path) -> None:
+    """清空解压目标目录中的残留文件，避免上一个失败的解压器干扰兜底解压器。"""
+    if not path.exists():
+        return
+    for entry in list(path.iterdir()):
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+
+
+def _is_bcj2_error(exc: Exception) -> bool:
+    return (
+        type(exc).__name__ == "UnsupportedCompressionMethodError"
+        or "bcj2" in str(exc).lower()
+    )
+
+
+def _extract_7z(archive: Path, dest_dir: Path) -> list[Path]:
+    """解压 .7z 压缩包：7-Zip → 系统 bsdtar（支持 BCJ2）→ py7zr 兜底。
+
+    Faster-Whisper-XXL 官方 Windows .7z 使用 BCJ2 x86 过滤器，纯 Python 的
+    py7zr 不支持该过滤器；优先调用随包/系统 7z 或 Windows 自带 libarchive tar.exe。
+    """
+    errors: list[str] = []
+
+    seven_zip = _find_7z_executable()
+    if seven_zip:
+        proc = subprocess.run(
+            [seven_zip, "x", "-y", f"-o{dest_dir}", str(archive)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_SUBPROCESS_FLAGS,
+        )
+        if proc.returncode == 0:
+            return [p for p in dest_dir.rglob("*") if p.is_file()]
+        detail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
+        logger.warning("7z 解压 %s 失败（%s），尝试兜底解压器", archive.name, detail[0])
+        errors.append(f"7z: {detail[0]}")
+        _clear_dir(dest_dir)
+
+    bsdtar = _find_bsdtar_executable()
+    if bsdtar:
+        proc = subprocess.run(
+            [bsdtar, "-xf", str(archive), "-C", str(dest_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_SUBPROCESS_FLAGS,
+        )
+        if proc.returncode == 0:
+            return [p for p in dest_dir.rglob("*") if p.is_file()]
+        detail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or [f"exit {proc.returncode}"]
+        logger.warning("bsdtar 解压 %s 失败（%s），尝试 py7zr 兜底", archive.name, detail[0])
+        errors.append(f"bsdtar: {detail[0]}")
+        _clear_dir(dest_dir)
+
+    try:
         import py7zr
 
         with py7zr.SevenZipFile(archive) as sz:
             names = sz.getnames()
             sz.extractall(dest_dir)
-        return [dest_dir / n for n in names]
+        return [dest_dir / n for n in names if (dest_dir / n).is_file()]
+    except Exception as exc:
+        _clear_dir(dest_dir)
+        if _is_bcj2_error(exc):
+            extra = f"（已尝试：{'；'.join(errors)}）" if errors else ""
+            raise RuntimeError(
+                "压缩包使用了 BCJ2 高级压缩格式，当前环境缺少可用的 7-Zip 解压组件"
+                f"{extra}。请先安装 7-Zip（https://www.7-zip.org/）或更新到最新版 VideoCaptioner 后重试。"
+            ) from exc
+        raise
+
+
+def _extract_tree(archive: Path, dest_dir: Path) -> list[Path]:
+    """全量解压并保留目录结构（Faster-Whisper-XXL 等 exe 依赖同级数据目录的包）。"""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if archive.suffix.lower() == ".7z":
+        return _extract_7z(archive, dest_dir)
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as zf:
             zf.extractall(dest_dir)

@@ -147,6 +147,47 @@ def prepare_whisper_cpp() -> None:
     print(f"Bundled whisper-cli.exe into {runtime_bin.relative_to(ROOT)}")
 
 
+def prepare_7zip() -> None:
+    """Bundle 7-Zip CLI (7z.exe + 7z.dll) into runtime resources on Windows.
+
+    Faster-Whisper-XXL 官方 Windows .7z 包使用 BCJ2 压缩过滤器，纯 Python 的
+    py7zr 不支持；把 7z.exe + 7z.dll（~1.6MB）随 Windows 桌面包打入 resource/bin，
+    确保全版本 Windows 用户一键下载 GPU 运行程序都能稳定解压。
+    """
+    if platform.system() != "Windows":
+        return
+    runtime_bin = RUNTIME_DIR / "resource" / "bin"
+    runtime_bin.mkdir(parents=True, exist_ok=True)
+    if (runtime_bin / "7z.exe").exists():
+        print("7z.exe already prepared")
+        return
+
+    candidates = [
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip" / "7z.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "7-Zip" / "7z.exe",
+    ]
+    for name in ("7z", "7za"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(Path(found))
+
+    src = next((c for c in candidates if c.is_file()), None)
+    if src is None:
+        print("WARNING: 7z.exe not found; BCJ2 .7z extraction will rely on system tar.exe / 7-Zip")
+        return
+
+    copied = [src]
+    dll = src.parent / "7z.dll"
+    if src.name.lower() == "7z.exe" and dll.is_file():
+        copied.append(dll)
+    for item in copied:
+        dst = runtime_bin / item.name
+        if dst.exists():
+            dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
+        shutil.copy2(item, dst)
+        print(f"Bundled {dst.relative_to(ROOT)}")
+
+
 def prepare_macsysaudio() -> None:
     """Build the macOS system-audio helper (ScreenCaptureKit) into runtime resources.
 
@@ -245,6 +286,13 @@ def verify_bundle() -> None:
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:
         raise RuntimeError("Missing bundled resources:\n  - " + "\n  - ".join(missing))
+    if platform.system() == "Windows":
+        seven_zip = data_root / "resource" / "bin" / "7z.exe"
+        seven_za = data_root / "resource" / "bin" / "7za.exe"
+        has_7z = seven_zip.exists() or seven_za.exists()
+        print(f"  7z (BCJ2 .7z 解压): {'present' if has_7z else 'MISSING'}")
+        if not has_7z and os.environ.get("CI") == "true":
+            raise RuntimeError("Missing bundled 7z.exe in Windows CI desktop build")
     if platform.system() == "Darwin":
         # 软检查（不阻断构建）：缺它只是「系统声音」不可用，不是整包坏了。
         helper = data_root / "resource" / "bin" / "macsysaudio"
@@ -277,6 +325,7 @@ def main() -> int:
     ensure_version_file(version)
     prepare_ffmpeg()
     prepare_whisper_cpp()
+    prepare_7zip()
     prepare_macsysaudio()
     build_pyinstaller()
     verify_bundle()

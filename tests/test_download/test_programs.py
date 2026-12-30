@@ -26,6 +26,15 @@ def test_detect_program_missing(tmp_path: Path, monkeypatch):
     assert status.name is None
 
 
+def test_detect_program_ignores_zero_byte_corrupted_stub(tmp_path: Path, monkeypatch):
+    """失败解压残留的 0 字节 .exe 不应被误判为「已就绪」。"""
+    stub = tmp_path / "faster-whisper-xxl.exe"
+    stub.write_bytes(b"")
+    monkeypatch.setattr("shutil.which", lambda name: str(stub) if name == "faster-whisper-xxl" else None)
+    status = detect_program(KIND_FASTER_WHISPER, extra_dirs=(tmp_path,))
+    assert not status.installed
+
+
 def test_detect_program_prefers_path(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(
         "shutil.which", lambda name: "/usr/bin/whisper-cli" if name == "whisper-cli" else None

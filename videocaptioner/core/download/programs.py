@@ -153,10 +153,12 @@ def _detect_executables(
     for name in names:
         path = shutil.which(name)
         if path:
-            return ProgramStatus(True, name, path)
+            resolved = Path(path)
+            if not resolved.exists() or (resolved.is_file() and resolved.stat().st_size > 0):
+                return ProgramStatus(True, name, path)
         for directory in dirs:
             for candidate in (directory / name, directory / f"{name}.exe"):
-                if candidate.exists():
+                if candidate.is_file() and candidate.stat().st_size > 0:
                     return ProgramStatus(True, name, str(candidate))
     return ProgramStatus(False)
 

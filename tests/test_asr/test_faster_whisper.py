@@ -1,0 +1,96 @@
+"""FasterWhisperASR 程序发现与 WinError 193 异常提示单元测试（离线）。"""
+
+from __future__ import annotations
+
+import errno
+from pathlib import Path
+
+import pytest
+
+from videocaptioner.core.asr import faster_whisper as fw
+
+
+def _isolate_dirs(tmp_path: Path, monkeypatch):
+    xxl_dir = tmp_path / "bin" / "Faster-Whisper-XXL"
+    bin_dir = tmp_path / "bin"
+    bundled_dir = tmp_path / "bundled"
+    xxl_dir.mkdir(parents=True)
+    bundled_dir.mkdir(parents=True)
+    monkeypatch.setattr(fw, "FASTER_WHISPER_PATH", xxl_dir)
+    monkeypatch.setattr(fw, "BIN_PATH", bin_dir)
+    monkeypatch.setattr(fw, "BUNDLED_BIN_PATH", bundled_dir)
+    monkeypatch.setattr(fw.shutil, "which", lambda _name: None)
+    return xxl_dir, bin_dir, bundled_dir
+
+
+def test_cuda_discovers_newly_installed_xxl_without_path_restart(tmp_path, monkeypatch):
+    xxl_dir, _, _ = _isolate_dirs(tmp_path, monkeypatch)
+    exe = xxl_dir / "faster-whisper-xxl.exe"
+    exe.write_bytes(b"MZ_VALID")
+
+    asr = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="faster-whisper-xxl",
+        whisper_model="large-v3",
+        model_dir=str(tmp_path),
+        device="cuda",
+        ff_mdx_kim2=True,
+    )
+    assert Path(asr.faster_whisper_program) == exe
+    cmd = asr._build_command(str(tmp_path / "a.wav"))
+    assert "--ff_mdx_kim2" in cmd
+
+
+def test_ignores_zero_byte_corrupted_xxl_stub(tmp_path, monkeypatch):
+    xxl_dir, _, _ = _isolate_dirs(tmp_path, monkeypatch)
+    (xxl_dir / "faster-whisper-xxl.exe").write_bytes(b"")
+
+    with pytest.raises(EnvironmentError, match="faster-whisper-xxl"):
+        fw.FasterWhisperASR(
+            audio_input=b"RIFF",
+            faster_whisper_program="faster-whisper-xxl",
+            whisper_model="large-v3",
+            model_dir=str(tmp_path),
+            device="cuda",
+        )
+
+
+def test_cpu_mode_discovers_whisper_faster_binary(tmp_path, monkeypatch):
+    _, bin_dir, _ = _isolate_dirs(tmp_path, monkeypatch)
+    cpu_exe = bin_dir / "whisper-faster.exe"
+    cpu_exe.write_bytes(b"MZ_CPU")
+
+    asr = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="whisper-faster.exe",
+        whisper_model="tiny",
+        model_dir=str(tmp_path),
+        device="cpu",
+        vad_method="silero_v4",
+    )
+    assert Path(asr.faster_whisper_program) == cpu_exe
+    assert asr.vad_method == ""
+
+
+def test_winerror_193_produces_actionable_chinese_error(tmp_path, monkeypatch):
+    xxl_dir, _, _ = _isolate_dirs(tmp_path, monkeypatch)
+    (xxl_dir / "faster-whisper-xxl.exe").write_bytes(b"CORRUPT")
+
+    asr = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="faster-whisper-xxl",
+        whisper_model="large-v3",
+        model_dir=str(tmp_path),
+        device="cuda",
+    )
+
+    def fake_popen(*args, **kwargs):
+        err = OSError(errno.ENOEXEC, "Exec format error")
+        err.winerror = 193  # type: ignore[attr-defined]
+        raise err
+
+    monkeypatch.setattr(fw.subprocess, "Popen", fake_popen)
+
+    with pytest.raises(RuntimeError, match="运行程序无效或已损坏") as exc_info:
+        asr._run()
+    assert "管理模型" in str(exc_info.value)

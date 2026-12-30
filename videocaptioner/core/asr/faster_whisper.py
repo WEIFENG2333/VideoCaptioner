@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import os
 import re
@@ -12,6 +13,8 @@ try:
 except ImportError:
     GPUtil = None  # type: ignore[assignment]
 
+from videocaptioner.config import BIN_PATH, BUNDLED_BIN_PATH, FASTER_WHISPER_PATH
+
 from ..utils.logger import setup_logger
 from ..utils.subprocess_helper import StreamReader
 from .asr_data import ASRData, ASRDataSeg
@@ -19,6 +22,24 @@ from .base import BaseASR
 from .status import ASRStatus
 
 logger = setup_logger("faster_whisper")
+
+
+def _find_faster_whisper_binary(names: tuple[str, ...]) -> Optional[str]:
+    """在应用 bin 目录与 PATH 中查找有效的 Faster-Whisper 可执行文件（跳过 0 字节残文件）。"""
+    search_dirs = (Path(FASTER_WHISPER_PATH), Path(BIN_PATH), Path(BUNDLED_BIN_PATH))
+    for name in names:
+        candidates = (f"{name}.exe", name) if os.name == "nt" else (name, f"{name}.exe")
+        for directory in search_dirs:
+            for filename in candidates:
+                cand = directory / filename
+                if cand.is_file() and cand.stat().st_size > 0:
+                    return str(cand)
+        found = shutil.which(name)
+        if found:
+            resolved = Path(found)
+            if not resolved.exists() or (resolved.is_file() and resolved.stat().st_size > 0):
+                return found
+    return None
 
 
 class FasterWhisperASR(BaseASR):
@@ -99,21 +120,28 @@ class FasterWhisperASR(BaseASR):
             self.one_word = 0
             self.sentence = True
 
-        # 根据设备选择程序
+        # 根据设备选择程序（同时扫描 BIN_PATH / FASTER_WHISPER_PATH 与 PATH，装完即可用无需重启）
         if self.device == "cpu":
-            if shutil.which("faster-whisper-xxl"):
-                self.faster_whisper_program = "faster-whisper-xxl"
+            xxl = _find_faster_whisper_binary(("faster-whisper-xxl",))
+            if xxl:
+                self.faster_whisper_program = xxl
             else:
-                if not shutil.which("faster-whisper"):
-                    raise EnvironmentError("faster-whisper program not found，请确保已经下载。")
-                self.faster_whisper_program = "faster-whisper"
+                cpu_prog = _find_faster_whisper_binary(
+                    ("faster-whisper", "whisper-faster", "faster_whisper")
+                )
+                if not cpu_prog:
+                    raise EnvironmentError(
+                        "未找到 Faster-Whisper 运行程序，请在「设置 → 转录配置 → 管理模型」中下载。"
+                    )
+                self.faster_whisper_program = cpu_prog
                 self.vad_method = ""
         elif self.device == "cuda":
-            if not shutil.which("faster-whisper-xxl"):
+            xxl = _find_faster_whisper_binary(("faster-whisper-xxl",))
+            if not xxl:
                 raise EnvironmentError(
-                    "faster-whisper-xxl 程序未找到，请确保已经下载。"
+                    "faster-whisper-xxl 程序未找到，请在「设置 → 转录配置 → 管理模型」中下载 GPU 版运行程序。"
                 )
-            self.faster_whisper_program = "faster-whisper-xxl"
+            self.faster_whisper_program = xxl
 
     def _build_command(self, audio_input: str) -> List[str]:
         """Build command line arguments for faster-whisper."""
@@ -158,7 +186,7 @@ class FasterWhisperASR(BaseASR):
             cmd.extend(["--vad_filter", "false"])
 
         # 人声分离
-        if self.ff_mdx_kim2 and self.faster_whisper_program.startswith(
+        if self.ff_mdx_kim2 and Path(self.faster_whisper_program).stem.lower().startswith(
             "faster-whisper-xxl"
         ):
             cmd.append("--ff_mdx_kim2")
@@ -251,15 +279,23 @@ class FasterWhisperASR(BaseASR):
             logger.debug("Faster Whisper command: %s", " ".join(cmd))
             callback(*ASRStatus.TRANSCRIBING.with_progress(5))
 
-            self.process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
+            try:
+                self.process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="ignore",
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 193 or exc.errno == errno.ENOEXEC:
+                    raise RuntimeError(
+                        f"Faster-Whisper 运行程序无效或已损坏（{self.faster_whisper_program}）。"
+                        "请在「设置 → 转录配置 → 管理模型」中重新下载运行程序。"
+                    ) from exc
+                raise
 
             # 使用 StreamReader 处理输出
             reader = StreamReader(self.process)
