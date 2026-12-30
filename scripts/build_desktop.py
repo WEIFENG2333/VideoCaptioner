@@ -13,6 +13,12 @@ import sys
 import zipfile
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+    except (AttributeError, ValueError):
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 SPEC_FILE = ROOT / "VideoCaptioner.spec"
 BUILD_DIR = ROOT / "build"
@@ -290,7 +296,7 @@ def verify_bundle() -> None:
         seven_zip = data_root / "resource" / "bin" / "7z.exe"
         seven_za = data_root / "resource" / "bin" / "7za.exe"
         has_7z = seven_zip.exists() or seven_za.exists()
-        print(f"  7z (BCJ2 .7z 解压): {'present' if has_7z else 'MISSING'}")
+        print(f"  7z (BCJ2 .7z extractor): {'present' if has_7z else 'MISSING'}")
         if not has_7z and os.environ.get("CI") == "true":
             raise RuntimeError("Missing bundled 7z.exe in Windows CI desktop build")
     if platform.system() == "Darwin":
