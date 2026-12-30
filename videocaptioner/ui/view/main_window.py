@@ -29,6 +29,10 @@ from videocaptioner.core.utils.cache import get_version_state_cache
 from videocaptioner.core.utils.crash import consume_pending_crash
 from videocaptioner.ui.common.app_icons import AppIcon
 from videocaptioner.ui.common.config import cfg
+from videocaptioner.ui.common.infobar_guard import (
+    cleanup_infobar_managers,
+    install_infobar_guard,
+)
 from videocaptioner.ui.common.theme_tokens import BG_DARK, BG_LIGHT
 from videocaptioner.ui.components.app_dialog import ConfirmDialog
 from videocaptioner.ui.components.donate_dialog import DonateDialog
@@ -57,6 +61,7 @@ SIDEBAR_AUTO_COLLAPSE_WIDTH = WINDOW_MINIMUM_WIDTH + EXPANDED_WIDTH - 64
 
 class MainWindow(FluentWindow):
     def __init__(self):
+        install_infobar_guard()
         super().__init__()
         self.initWindow()
         # 窗口底色与调色板对齐：否则 qfluent 默认窗口底与页面自绘的
@@ -467,6 +472,10 @@ class MainWindow(FluentWindow):
             self.updateCenter.stop()
         if self.updateCheckThread is not None and self.updateCheckThread.isRunning():
             self.updateCheckThread.wait(2000)
+
+        # 退出前摘除所有挂在主窗口/弹窗上的 InfoBarManager 事件过滤器，
+        # 避免 C++ teardown 阶段 pending Resize 触发 wrapped object deleted。
+        cleanup_infobar_managers()
 
         super().closeEvent(event)
         QApplication.quit()

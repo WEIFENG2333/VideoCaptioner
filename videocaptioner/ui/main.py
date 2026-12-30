@@ -84,6 +84,12 @@ def main():
         sys.stdout = _stdout
 
     from videocaptioner.ui.common.config import ThemeMode, cfg
+    from videocaptioner.ui.common.infobar_guard import (
+        cleanup_infobar_managers,
+        install_infobar_guard,
+    )
+
+    install_infobar_guard()
 
     def _to_qfluent_theme(theme: ThemeMode) -> Theme:
         if theme == ThemeMode.LIGHT:
@@ -127,6 +133,7 @@ def main():
 
     app = QApplication(sys.argv)
     app.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)  # type: ignore
+    app.aboutToQuit.connect(cleanup_infobar_managers)
 
     # 单实例保护：重复双击桌面图标时唤醒已有主窗口，防止双开争抢配置与缓存。
     allow_multi = (

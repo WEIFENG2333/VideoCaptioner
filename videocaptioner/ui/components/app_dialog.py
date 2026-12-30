@@ -27,6 +27,7 @@ from PyQt5.QtWidgets import (
 from qfluentwidgets.components.dialog_box.mask_dialog_base import MaskDialogBase
 
 from videocaptioner.ui.common.app_icons import AppIcon
+from videocaptioner.ui.common.infobar_guard import cleanup_infobar_managers
 from videocaptioner.ui.common.theme_tokens import app_palette
 from videocaptioner.ui.components.workbench import (
     AccentButton,
@@ -106,6 +107,7 @@ class AppDialog(MaskDialogBase):
         self._fade_mask(0.0, 1.0, 140)
 
     def done(self, code):  # noqa: N802
+        cleanup_infobar_managers(self)
         self._fade_mask(1.0, 0.0, 100, on_finish=lambda: QDialog.done(self, code))
 
     def _fade_mask(self, start: float, end: float, duration: int, on_finish=None) -> None:
