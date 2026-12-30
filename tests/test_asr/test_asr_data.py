@@ -476,6 +476,7 @@ class TestParseEdgeCases:
         "pairs",
         [
             [("Hello!", "How are you?")],
+            [("Hello" + mark, "How are you" + mark) for mark in (".", "!", "...", "?", "?!", "!!")],
             [("<i>Yes.</i>", "I know.")] * 6,
             [
                 ("Hello!", "How are you?"),

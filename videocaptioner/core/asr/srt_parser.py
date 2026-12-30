@@ -121,7 +121,12 @@ def has_parallel_text_tracks(cues: list[ParsedSrtCue]) -> bool:
     # Short phrases like "Hello!" and "How are you?" get unreliable individual
     # language guesses. Repeated cues should not inflate the available sample.
     if latin_pairs:
-        columns = [" ".join(dict.fromkeys(lines)) for lines in zip(*latin_pairs)]
+        # Changes in case or punctuation do not make a repeated phrase
+        # independent evidence. Keep the original words for language detection.
+        columns = [
+            " ".join({_normalized(line): line for line in lines}.values())
+            for lines in zip(*latin_pairs)
+        ]
         if all(sum(ch.isalpha() for ch in text) >= _MIN_LATIN_LETTERS for text in columns):
             if _different_languages(*columns):
                 evidence += len(latin_pairs)
