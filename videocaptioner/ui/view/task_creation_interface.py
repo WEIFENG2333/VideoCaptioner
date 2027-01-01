@@ -84,14 +84,18 @@ class InputKind:
 
 
 def classify_input(text: str) -> str:
-    """输入内容 -> 形态。本地文件要求扩展名受支持。"""
+    """输入内容 -> 形态。本地文件要求非空且扩展名受支持。"""
     text = text.strip()
     if not text:
         return InputKind.EMPTY
     if os.path.isfile(text):
+        try:
+            non_empty = os.path.getsize(text) > 0
+        except OSError:
+            non_empty = False
         return (
             InputKind.FILE
-            if Path(text).suffix.lower() in _MEDIA_EXTENSIONS
+            if non_empty and Path(text).suffix.lower() in _MEDIA_EXTENSIONS
             else InputKind.INVALID
         )
     try:
@@ -689,7 +693,7 @@ class TaskCreationInterface(QWidget):
         self.errorCard = ErrorCard(parent=self)
         self.errorHost = top_aligned(self.errorCard)
         self.detailStack.addWidget(self.errorHost)
-        self.detailStack.setFixedHeight(118)
+        self.detailStack.setFixedHeight(136)
         column.addWidget(self.detailStack)
 
         center_row = QHBoxLayout()

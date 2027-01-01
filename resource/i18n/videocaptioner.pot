@@ -4048,9 +4048,6 @@ msgstr ""
 msgid "synth.opt.subtitle_mode"
 msgstr ""
 
-msgid "synth.opt.subtitle_style"
-msgstr ""
-
 msgid "synth.opt.text_track"
 msgstr ""
 
@@ -4472,9 +4469,6 @@ msgid "transcribe.status.pending"
 msgstr ""
 
 msgid "transcribe.status.running"
-msgstr ""
-
-msgid "transcribe.status.unreachable"
 msgstr ""
 
 msgid "transcribe.text_preview.done"

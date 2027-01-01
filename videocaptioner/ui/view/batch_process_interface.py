@@ -1033,19 +1033,31 @@ class BatchSidePanel(WorkbenchPanel):
         self.header.addRight(self.pill)
         self.bodyLayout.addWidget(self.header)
 
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore[arg-type]
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        scroll_host = QWidget(scroll)
+        content = QVBoxLayout(scroll_host)
+        content.setContentsMargins(0, 0, 0, 0)
+        content.setSpacing(0)
+
         grid = QGridLayout()
         grid.setSpacing(10)
-        self.metrics = [MetricCard(self) for _ in range(4)]
+        self.metrics = [MetricCard(scroll_host) for _ in range(4)]
         for index, metric in enumerate(self.metrics):
             grid.addWidget(metric, index // 2, index % 2)
-        self.bodyLayout.addLayout(grid)
-        self.bodyLayout.addSpacing(14)
+        content.addLayout(grid)
+        content.addSpacing(14)
 
         self.stageBox = QVBoxLayout()
         self.stageBox.setSpacing(10)
-        self.bodyLayout.addLayout(self.stageBox)
+        content.addLayout(self.stageBox)
         self.stageRows: list[StageRow] = []
-        self.bodyLayout.addStretch(1)
+        content.addStretch(1)
+        scroll.setWidget(scroll_host)
+        self.bodyLayout.addWidget(scroll, 1)
         self.syncStyle()
 
     def rebuildStages(self, stage_keys: list[str]):

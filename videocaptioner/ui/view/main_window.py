@@ -186,11 +186,11 @@ class MainWindow(FluentWindow):
 
     def initWindow(self):
         """初始化窗口"""
-        # 初始尺寸自适应屏幕：默认 1050x760，但绝不超过可用屏幕（留出菜单栏/Dock/标题栏余量）。
-        # 否则在小屏笔记本上窗口会被「撑」到比屏幕还高，底部内容（如播放条/按钮）看不全。
+        # 初始尺寸自适应屏幕：默认 1050x760，但绝不超过可用屏幕（留出菜单栏/Dock/任务栏余量）。
+        # 否则在小屏笔记本上窗口会被「撑」到比屏幕还高，底部内容（如设置入口/播放条）看不全。
         avail = QApplication.desktop().availableGeometry()
-        win_w = max(WINDOW_MINIMUM_WIDTH, min(1050, avail.width() - 80))
-        win_h = max(560, min(760, avail.height() - 100))
+        win_w = min(avail.width(), max(WINDOW_MINIMUM_WIDTH, min(1050, avail.width() - 80)))
+        win_h = max(560, min(760, avail.height() - 48))
         self.resize(win_w, win_h)
         self.setMinimumWidth(WINDOW_MINIMUM_WIDTH)
         # 窗口最大尺寸交给系统管理：Qt 的固定最大尺寸会连「最大化」一起 clamp，
@@ -333,6 +333,12 @@ class MainWindow(FluentWindow):
             icon=AppIcon.DOCUMENT,
         ).exec()
 
+    def _toast_parent(self):
+        """设置弹窗打开时把提示挂载到弹窗层，避免被遮罩盖在后面。"""
+        if getattr(self, "settingsDialog", None) is not None and self.settingsDialog.isVisible():
+            return self.settingsDialog
+        return self
+
     def _on_manual_update_check(self):
         if self.updateCenter is not None:  # 已知有新版本：直接打开详情弹窗
             self._open_update_dialog()
@@ -345,7 +351,7 @@ class MainWindow(FluentWindow):
                 isClosable=True,
                 position=InfoBarPosition.TOP,
                 duration=2000,
-                parent=self,
+                parent=self._toast_parent(),
             )
             return
         self._check_updates(manual=True)
@@ -397,7 +403,7 @@ class MainWindow(FluentWindow):
             isClosable=True,
             position=InfoBarPosition.TOP,
             duration=3000,
-            parent=self,
+            parent=self._toast_parent(),
         )
 
     def _on_check_failed(self, message):
@@ -410,7 +416,7 @@ class MainWindow(FluentWindow):
             isClosable=True,
             position=InfoBarPosition.TOP,
             duration=4000,
-            parent=self,
+            parent=self._toast_parent(),
         )
 
     def _install_update(self, zip_path):
