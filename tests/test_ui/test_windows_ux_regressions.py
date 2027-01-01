@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
+import tempfile
+from pathlib import Path
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.setdefault("VIDEOCAPTIONER_CONFIG_FILE", "/tmp/vc-test-ux-regressions.toml")
-
-from pathlib import Path
+os.environ.setdefault(
+    "VIDEOCAPTIONER_CONFIG_FILE",
+    str(Path(tempfile.gettempdir()) / "vc-test-ux-regressions.toml"),
+)
 
 from PyQt5.QtCore import QRect, Qt  # noqa: E402
 from PyQt5.QtTest import QTest  # noqa: E402
@@ -155,6 +158,36 @@ def test_video_synthesis_preserves_track_aware_ass_after_task_dir_cleanup(
     iface.subtitle_path = str(ass_path)
     iface._active_task_dir = str(task_dir)
     iface._on_completed([])
+
+    assert not task_dir.exists()
+    assert iface.subtitle_path is not None
+    preserved = Path(iface.subtitle_path)
+    assert preserved.exists()
+    assert preserved.suffix == ".ass"
+    assert "Secondary" in preserved.read_text(encoding="utf-8")
+
+    iface.close()
+    iface.deleteLater()
+    assert not preserved.exists()
+
+
+def test_video_synthesis_cancel_preserves_track_aware_ass(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg.keep_intermediates, "value", True)
+    task_dir = tmp_path / "work" / "transcribe" / "20270102-000001-demo"
+    task_dir.mkdir(parents=True)
+    ass_path = task_dir / "subtitle.ass"
+    ass_path.write_text(
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Hello\n"
+        "Dialogue: 0,0:00:00.00,0:00:01.00,Secondary,,0,0,0,,你好\n",
+        encoding="utf-8",
+    )
+
+    iface = VideoSynthesisInterface()
+    iface.subtitle_path = str(ass_path)
+    iface._active_task_dir = str(task_dir)
+    iface._cancel()
 
     assert not task_dir.exists()
     assert iface.subtitle_path is not None

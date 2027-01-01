@@ -1370,12 +1370,12 @@ class VideoSynthesisInterface(QWidget):
                 pass
             self._regen_subtitle_dir = None
 
-    def _preserve_subtitle_before_cleanup(self):
+    def _preserve_subtitle_before_cleanup(self, *, force: bool = False):
         """清理临时任务目录前，把其中的分轨字幕（如 subtitle.ass）暂存到本页私有临时目录，
-        让「重新生成」与配音仍能读到完整双轨字幕而不污染源视频目录。"""
+        让「重新生成」与取消后的重新开始仍能读到完整双轨字幕而不污染源视频目录。"""
         if not self._active_task_dir or not self.subtitle_path:
             return
-        if cfg.keep_intermediates.value:
+        if not force and cfg.keep_intermediates.value:
             return
         src = Path(self.subtitle_path)
         if not src.is_file():
@@ -1525,7 +1525,8 @@ class VideoSynthesisInterface(QWidget):
 
     def _cancel(self):
         self.controller.cancel()
-        # 取消的运行是废弃物，任务目录直接清掉（controller.cancel 已等线程退出）。
+        # 取消后先保住上游流水线送进来的分轨字幕，再删废弃的任务目录（否则重新点击开始会找不到字幕）。
+        self._preserve_subtitle_before_cleanup(force=True)
         output_paths.cleanup_task_dir(self._active_task_dir, keep=False)
         self._active_task_dir = None
         self.state = PageState.IDLE

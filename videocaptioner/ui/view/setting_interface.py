@@ -2274,9 +2274,10 @@ class SettingsDialog(MaskDialogBase):
         super().keyPressEvent(event)
 
     def eventFilter(self, obj, event):  # noqa: N802
-        if obj is self._main_window and event.type() in (
-            QEvent.Resize,
-            QEvent.Move,
+        if (
+            self.isVisible()
+            and obj is self._main_window
+            and event.type() in (QEvent.Resize, QEvent.Move)
         ):
             self._sync_mask_geometry()
             self._resize_card()

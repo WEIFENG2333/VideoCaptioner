@@ -395,19 +395,12 @@ class SessionView(QWidget):
         self._error_action_btn = QPushButton(
             tr("doctor.btn.download_voxgate"), self._error_action_row
         )
-        self._error_action_btn.setIcon(render_svg_icon(AppIcon.DOWNLOAD, p.text, 14))
         self._error_action_btn.setIconSize(QSize(14, 14))
         self._error_action_btn.setFixedHeight(32)
         self._error_action_btn.setCursor(Qt.PointingHandCursor)  # type: ignore[arg-type]
         self._error_action_btn.setFocusPolicy(Qt.StrongFocus)  # type: ignore[arg-type]
         apply_font(self._error_action_btn, 13, 850)
-        self._error_action_btn.setStyleSheet(
-            f"QPushButton{{color:{p.text};background:{p.field};"
-            f"border:1px solid {p.line};border-radius:9px;padding:0 11px;}}"
-            f"QPushButton:hover{{background:{p.control_hover};border-color:{p.control_border_strong};}}"
-            f"QPushButton:pressed{{background:{p.selected};}}"
-            f"QPushButton:focus{{border-color:{p.accent};}}"
-        )
+        self._sync_error_action_style()
         self._error_action_btn.clicked.connect(self.errorActionClicked.emit)
         eal.addWidget(self._error_action_btn)
         eal.addStretch(1)
@@ -641,12 +634,24 @@ class SessionView(QWidget):
         self._title.setText(title)
         self._sub.setText(sub)
 
+    def _sync_error_action_style(self) -> None:
+        p = app_palette()
+        self._error_action_btn.setIcon(render_svg_icon(AppIcon.DOWNLOAD, p.text, 14))
+        self._error_action_btn.setStyleSheet(
+            f"QPushButton{{color:{p.text};background:{p.field};"
+            f"border:1px solid {p.line};border-radius:9px;padding:0 11px;}}"
+            f"QPushButton:hover{{background:{p.control_hover};border-color:{p.control_border_strong};}}"
+            f"QPushButton:pressed{{background:{p.selected};}}"
+            f"QPushButton:focus{{border-color:{p.accent};}}"
+        )
+
     def set_error(
         self, title: str, detail: str, *, action_text: Optional[str] = None
     ) -> None:
         # 标题走记录头（宿主 set_record_title），可操作的详情走顶部错误横幅。
         self._error_banner.setText(detail)
         if action_text:
+            self._sync_error_action_style()
             self._error_action_btn.setText(action_text)
             self._error_action_row.setVisible(True)
         else:
