@@ -132,6 +132,11 @@ class FasterWhisperASR(BaseASR):
         if normalized_device == "cuda":
             xxl = _find_faster_whisper_binary(("faster-whisper-xxl",))
             if not xxl:
+                if not has_cuda_gpu():
+                    raise EnvironmentError(
+                        "当前设备未检测到可用 NVIDIA 显卡（CUDA），且未找到 faster-whisper-xxl 运行程序。"
+                        "请将设备改为 auto 或 cpu；若使用 NVIDIA 显卡，请在「设置 → 转录配置 → 管理模型」中下载 GPU 版运行程序。"
+                    )
                 raise EnvironmentError(
                     "faster-whisper-xxl 程序未找到，请在「设置 → 转录配置 → 管理模型」中下载 GPU 版运行程序。"
                 )
@@ -307,6 +312,10 @@ class FasterWhisperASR(BaseASR):
             logger.debug("Faster Whisper command: %s", " ".join(cmd))
             callback(*ASRStatus.TRANSCRIBING.with_progress(5))
 
+            is_finish = False
+            error_msg = ""
+            returncode: Optional[int] = None
+
             try:
                 popen_ctx = managed_popen(
                     cmd,
@@ -323,8 +332,6 @@ class FasterWhisperASR(BaseASR):
                     reader = StreamReader(proc)
                     reader.start_reading()
 
-                    is_finish = False
-                    error_msg = ""
                     last_progress = 0
 
                     # 实时处理输出
@@ -333,10 +340,13 @@ class FasterWhisperASR(BaseASR):
                             for _stream_name, line in reader.get_remaining_output():
                                 line = line.strip()
                                 if line:
-                                    if "error" in line.lower():
+                                    if "Subtitles are written to" in line:
+                                        is_finish = True
+                                    elif "error" in line.lower():
                                         error_msg += line
                                     else:
                                         logger.debug(line)
+                            returncode = proc.returncode
                             break
 
                         output = reader.get_output(timeout=0.1)
@@ -382,12 +392,19 @@ class FasterWhisperASR(BaseASR):
                         "Windows 虚拟内存（页面文件）不足（WinError 1455），无法加载 CUDA 动态库。"
                         "请关闭占用内存较大的程序、调大系统页面文件，或改用更小的 Whisper 模型。"
                     )
+                if self.device == "cuda" and (
+                    "cuda" in error_msg.lower() or not has_cuda_gpu()
+                ):
+                    raise RuntimeError(
+                        "CUDA 设备不可用，请将 Faster-Whisper 设备切换为 auto 或 cpu。"
+                        + (f"\n原始错误：{error_msg}" if error_msg else "")
+                    )
                 logger.error("Faster Whisper Error: %s", error_msg)
                 raise RuntimeError(error_msg or "Faster Whisper 转录失败")
 
             # 判断是否识别成功
             if not output_path.exists():
-                logger.debug("Faster Whisper 返回值: %s", self.process.returncode)
+                logger.debug("Faster Whisper 返回值: %s", returncode)
                 raise RuntimeError(f"Faster Whisper 输出文件不存在: {output_path}")
 
             logger.debug("Faster Whisper ASR completed")
@@ -401,6 +418,32 @@ class FasterWhisperASR(BaseASR):
         cmd = self._build_command("")
         cmd_hash = hashlib.md5(str(cmd).encode()).hexdigest()
         return f"{self.crc32_hex}-{cmd_hash}"
+
+
+def has_cuda_gpu() -> bool:
+    """检测本机是否存在可用的 NVIDIA CUDA 显卡。"""
+    if GPUtil is not None:
+        try:
+            if GPUtil.getGPUs():
+                return True
+        except Exception as e:
+            logger.debug("GPUtil 检测失败: %s", e)
+
+    nvidia_smi = shutil.which("nvidia-smi")
+    if not nvidia_smi:
+        return False
+    try:
+        result = subprocess.run(
+            [nvidia_smi, "-L"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        return result.returncode == 0 and "GPU " in result.stdout
+    except Exception as e:
+        logger.debug("nvidia-smi 检测失败: %s", e)
+        return False
 
 
 def is_rtx_50_series() -> bool:

@@ -7,7 +7,43 @@ import pytest
 
 from tests.test_asr.conftest import assert_asr_result_valid
 from videocaptioner.core.asr import JianYingASR
+from videocaptioner.core.asr import jianying as jy
 from videocaptioner.core.asr.asr_data import ASRData
+
+
+class TestJianYingASRUnit:
+    """Offline unit tests for JianYingASR signing and device id generation."""
+
+    def test_generate_sign_uses_curl_cffi_chrome_impersonation(self, monkeypatch):
+        captured = {}
+
+        class _FakeResp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"success": True, "sign": "ABCDEF"}
+
+        def fake_post(url, **kwargs):
+            captured["url"] = url
+            captured["kwargs"] = kwargs
+            return _FakeResp()
+
+        monkeypatch.setattr(jy.cffi_requests, "post", fake_post)
+
+        asr = JianYingASR(audio_input=b"RIFF", use_cache=False)
+        sign, ts = asr._generate_sign_parameters("/lv/v1/upload_sign")
+        assert sign == "abcdef"
+        assert ts.isdigit()
+        assert captured["kwargs"].get("impersonate") == "chrome"
+        assert captured["kwargs"].get("timeout") == jy._SIGN_TIMEOUT
+
+    def test_tdid_is_unique_16_digit_numeric_even_in_odd_years(self):
+        tids = {JianYingASR(audio_input=b"RIFF", use_cache=False).tdid for _ in range(5)}
+        assert len(tids) > 1
+        for tid in tids:
+            assert len(tid) == 16
+            assert tid.isdigit()
 
 
 @pytest.mark.integration

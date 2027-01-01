@@ -18,6 +18,41 @@ from .status import ASRStatus
 logger = setup_logger("whisper_asr")
 
 
+def _is_const_me_whisper(exe_path: Path) -> bool:
+    """Only the legacy Windows Const-me ``whisper-cpp.exe`` lacks ``--output-file``/``--no-gpu``."""
+    return os.name == "nt" and exe_path.stem.lower() == "whisper-cpp"
+
+
+def _build_subprocess_env(exe_path: Path) -> dict[str, str]:
+    """Ensure DLL search path covers both the executable dir and PyInstaller ``_MEIPASS``."""
+    env = os.environ.copy()
+    if os.name != "nt":
+        return env
+    extra_dirs: list[str] = []
+    exe_dir = str(exe_path.parent)
+    if exe_dir and exe_dir != ".":
+        extra_dirs.append(exe_dir)
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        extra_dirs.append(str(meipass))
+    if extra_dirs:
+        current = env.get("PATH", "")
+        env["PATH"] = os.pathsep.join(extra_dirs + ([current] if current else []))
+    return env
+
+
+def _format_whisper_cpp_error(returncode: int, stderr_lines: list[str]) -> str:
+    if os.name == "nt" and returncode in (-1073741515, 3221225781):
+        return (
+            f"Whisper.cpp 启动失败（缺少运行库 DLL，退出码 {returncode}）。"
+            "请安装 Microsoft Visual C++ Redistributable (x64) 或重新安装应用。"
+        )
+    tail = "\n".join(line for line in stderr_lines[-6:] if line).strip()
+    if tail:
+        return f"Whisper.cpp failed with code {returncode}: {tail}"
+    return f"Whisper.cpp failed with code: {returncode}"
+
+
 class WhisperCppASR(BaseASR):
     """Whisper.cpp local ASR implementation.
 
@@ -125,7 +160,7 @@ class WhisperCppASR(BaseASR):
         if callback is None:
             callback = _default_callback
 
-        is_const_me_version = True if os.name == "nt" else False
+        is_const_me_version = _is_const_me_whisper(self.whisper_cpp_path)
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_path:
             temp_dir = Path(temp_path)
@@ -149,8 +184,10 @@ class WhisperCppASR(BaseASR):
                 logger.debug("Whisper.cpp command: %s", " ".join(whisper_params))
 
                 # Get audio duration
-                total_duration = self.audio_duration
+                total_duration = max(self.audio_duration, 1)
                 logger.debug("Audio duration: %d seconds", total_duration)
+
+                stderr_lines: list[str] = []
 
                 # Start process (tracked for clean cancellation)
                 with managed_popen(
@@ -161,6 +198,7 @@ class WhisperCppASR(BaseASR):
                     encoding="utf-8",
                     errors="replace",
                     bufsize=1,
+                    env=_build_subprocess_env(self.whisper_cpp_path),
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
                 ) as proc:
                     self.process = proc
@@ -176,7 +214,10 @@ class WhisperCppASR(BaseASR):
                             time.sleep(0.2)
                             for stream_name, line in reader.get_remaining_output():
                                 if stream_name == "stderr":
-                                    logger.debug(f"[stderr] {line.strip()}")
+                                    stripped = line.strip()
+                                    if stripped:
+                                        stderr_lines.append(stripped)
+                                    logger.debug(f"[stderr] {stripped}")
                             break
 
                         output = reader.get_output(timeout=0.1)
@@ -206,21 +247,26 @@ class WhisperCppASR(BaseASR):
                                     except (ValueError, IndexError) as e:
                                         logger.debug(f"Progress parse failed: {e}")
                             else:
-                                logger.debug(f"[stderr] {line.strip()}")
+                                stripped = line.strip()
+                                if stripped:
+                                    stderr_lines.append(stripped)
+                                logger.debug(f"[stderr] {stripped}")
 
                     if proc.returncode != 0:
                         raise RuntimeError(
-                            f"Whisper.cpp failed with code: {proc.returncode}"
+                            _format_whisper_cpp_error(proc.returncode, stderr_lines)
                         )
 
                 callback(*ASRStatus.COMPLETED.callback_tuple())
                 logger.debug("Whisper.cpp ASR completed")
 
-                srt_path = output_path
+                fallback_srt = wav_path.with_name(f"{wav_path.name}.srt")
+                srt_path = output_path if output_path.exists() else fallback_srt
                 if not srt_path.exists():
-                    time.sleep(5)
+                    time.sleep(1)
+                    srt_path = output_path if output_path.exists() else fallback_srt
                     if not srt_path.exists():
-                        raise RuntimeError(f"Output file not generated: {srt_path}")
+                        raise RuntimeError(f"Output file not generated: {output_path}")
 
                 return srt_path.read_text(encoding="utf-8")
 

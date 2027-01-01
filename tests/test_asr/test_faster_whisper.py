@@ -148,3 +148,64 @@ def test_winerror_1455_produces_friendly_pagefile_error(tmp_path, monkeypatch):
     monkeypatch.setattr(fw.subprocess, "Popen", fake_popen)
     with pytest.raises(RuntimeError, match="页面文件"):
         asr._run()
+
+
+def test_cuda_without_nvidia_gpu_advises_auto_or_cpu(tmp_path, monkeypatch):
+    _isolate_dirs(tmp_path, monkeypatch)
+    monkeypatch.setattr(fw, "has_cuda_gpu", lambda: False)
+
+    with pytest.raises(EnvironmentError, match="auto 或 cpu"):
+        fw.FasterWhisperASR(
+            audio_input=b"RIFF",
+            faster_whisper_program="faster-whisper-xxl",
+            whisper_model="tiny",
+            model_dir=str(tmp_path),
+            device="cuda",
+        )
+
+
+def test_missing_output_file_does_not_attribute_error_on_cleared_process(
+    tmp_path, monkeypatch
+):
+    _, bin_dir, _ = _isolate_dirs(tmp_path, monkeypatch)
+    (bin_dir / "whisper-faster.exe").write_bytes(b"MZ_CPU")
+
+    asr = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="whisper-faster.exe",
+        whisper_model="tiny",
+        model_dir=str(tmp_path),
+        device="cpu",
+    )
+
+    class _FakeProc:
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+    class _FakeReader:
+        def __init__(self, _proc):
+            pass
+
+        def start_reading(self):
+            pass
+
+        def get_remaining_output(self):
+            return [("stdout", "Subtitles are written to out.srt\n")]
+
+        def get_output(self, timeout=0.1):
+            return None
+
+    class _FakeCtx:
+        def __enter__(self):
+            return _FakeProc()
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(fw, "managed_popen", lambda cmd, **kw: _FakeCtx())
+    monkeypatch.setattr(fw, "StreamReader", _FakeReader)
+
+    with pytest.raises(RuntimeError, match="输出文件不存在"):
+        asr._run()
