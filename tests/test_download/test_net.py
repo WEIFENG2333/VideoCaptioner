@@ -149,3 +149,37 @@ class TestFallbackLadder:
             net.run_with_browser_cookie_fallback(
                 "https://example.com", attempt, cancel_check=cancel_check
             )
+
+
+class TestBilibiliBuvid:
+    def test_fetch_bilibili_buvid_uses_direct_requests_session(self, monkeypatch):
+        captured = {}
+
+        class _FakeResponse:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"data": {"b_3": "buvid3_val", "b_4": "buvid4_val"}}
+
+        class _FakeSession:
+            def __init__(self):
+                self.trust_env = True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get(self, url, headers=None, timeout=None):
+                captured["url"] = url
+                captured["trust_env"] = self.trust_env
+                captured["timeout"] = timeout
+                return _FakeResponse()
+
+        monkeypatch.setattr(net.requests, "Session", _FakeSession)
+        cookies = net.fetch_bilibili_buvid(timeout=5)
+        assert cookies == {"buvid3": "buvid3_val", "buvid4": "buvid4_val"}
+        assert captured["trust_env"] is False
+        assert captured["timeout"] == 5
