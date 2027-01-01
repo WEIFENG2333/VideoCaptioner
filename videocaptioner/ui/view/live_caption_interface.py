@@ -17,6 +17,7 @@ from qfluentwidgets import InfoBar, InfoBarPosition
 from videocaptioner.core.realtime.audio.capture import AudioDevice, list_input_devices
 from videocaptioner.core.realtime.audio.system_mac import system_audio_supported
 from videocaptioner.core.realtime.backends.base import TranscriberState
+from videocaptioner.core.realtime.backends.voxgate import find_voxgate_binary
 from videocaptioner.core.realtime.config import LiveCaptionConfig, LiveCaptionSource
 from videocaptioner.core.realtime.recording.history import (
     LiveCaptionRecord,
@@ -555,6 +556,17 @@ class LiveCaptionInterface(QWidget):
             self.session.set_timer("00:00", tr("live.status.waiting"))
             self.session.set_record_title(tr("live.ready.title"), tr("live.ready.desc"))
 
+    @staticmethod
+    def _is_voxgate_missing_error(message: str) -> bool:
+        """只有明确提示未找到 voxgate 且当前确实找不到可执行文件时，才展示下载入口。"""
+        lowered = message.lower()
+        looks_missing = "未找到 voxgate" in message or (
+            "voxgate" in lowered and "not found" in lowered
+        )
+        if not looks_missing:
+            return False
+        return find_voxgate_binary(cfg.get(cfg.live_caption_voxgate_binary)) is None
+
     def _on_error(self, message: str) -> None:
         try:
             self._errored = True
@@ -568,7 +580,7 @@ class LiveCaptionInterface(QWidget):
             self.session.set_mode(MODE_ERROR)
             action_text = (
                 tr("doctor.btn.download_voxgate")
-                if "voxgate" in lowered
+                if self._is_voxgate_missing_error(message)
                 else None
             )
             self.session.set_error(
@@ -583,7 +595,8 @@ class LiveCaptionInterface(QWidget):
     def _open_dependency_download(self) -> None:
         dlg = DependencyDownloadDialog(parent=self)
         dlg.exec()
-        self._reset_ready()
+        if find_voxgate_binary(cfg.get(cfg.live_caption_voxgate_binary)) is not None:
+            self._reset_ready()
 
     def _tick(self) -> None:
         if self._thread is None or self._paused:

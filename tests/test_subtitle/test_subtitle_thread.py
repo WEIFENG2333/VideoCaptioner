@@ -337,9 +337,9 @@ class TestSubtitleThreadFullPipeline:
 
 
 class TestSubtitleThreadSidecarDelivery:
-    """Pipeline mode emits persistent sidecar path so cleanup of task_dir preserves regeneration."""
+    """Pipeline mode keeps track-aware ASS for downstream stages and writes playback sidecar SRT."""
 
-    def test_pipeline_emits_persistent_sidecar_outside_task_dir(
+    def test_pipeline_emits_track_aware_ass_and_writes_playback_sidecar(
         self, subtitle_file, tmp_path, base_config
     ):
         video = tmp_path / "demo.mp4"
@@ -373,11 +373,10 @@ class TestSubtitleThreadSidecarDelivery:
         assert len(finished_args) == 1
         video_out, subtitle_out = finished_args[0]
         assert Path(video_out) == video
-        emitted = Path(subtitle_out)
-        assert emitted.exists()
-        assert emitted.suffix == ".srt"
-        assert emitted.parent == video.parent
-        assert not str(emitted).startswith(str(task_dir))
+        assert Path(subtitle_out) == temp_ass
+        assert temp_ass.exists()
+        sidecars = list(video.parent.glob("demo.*.srt"))
+        assert len(sidecars) == 1
 
 
 class TestSubtitleThreadError:

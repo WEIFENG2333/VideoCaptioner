@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os as _real_os
+import sys as _real_sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,8 +12,21 @@ import pytest
 from videocaptioner.core.asr import whisper_cpp as wc
 
 
+class _ModuleProxy:
+    """Module-local attribute override without mutating global stdlib modules (e.g. os.name)."""
+
+    def __init__(self, module, **overrides):
+        self._module = module
+        self._overrides = overrides
+
+    def __getattr__(self, name):
+        if name in self._overrides:
+            return self._overrides[name]
+        return getattr(self._module, name)
+
+
 def test_whisper_cli_on_windows_is_not_const_me(monkeypatch):
-    monkeypatch.setattr(wc.os, "name", "nt")
+    monkeypatch.setattr(wc, "os", _ModuleProxy(_real_os, name="nt"))
     assert wc._is_const_me_whisper(Path("C:/bin/whisper-cli.exe")) is False
     assert wc._is_const_me_whisper(Path("C:/bin/whisper-cpp.exe")) is True
 
@@ -25,8 +40,8 @@ def test_whisper_cli_windows_command_includes_output_file_and_no_gpu(
     exe.write_bytes(b"MZ")
     monkeypatch.setattr(wc, "MODEL_PATH", tmp_path)
     monkeypatch.setattr(wc, "BIN_PATH", tmp_path)
-    monkeypatch.setattr(wc.os, "name", "nt")
-    monkeypatch.setattr(wc.sys, "platform", "win32")
+    monkeypatch.setattr(wc, "os", _ModuleProxy(_real_os, name="nt"))
+    monkeypatch.setattr(wc, "sys", _ModuleProxy(_real_sys, platform="win32"))
 
     asr = wc.WhisperCppASR(
         audio_input=b"RIFF",
@@ -47,8 +62,8 @@ def test_whisper_cli_windows_command_includes_output_file_and_no_gpu(
 def test_build_subprocess_env_prepends_exe_dir_and_meipass(tmp_path, monkeypatch):
     exe = tmp_path / "bin" / "whisper-cli.exe"
     meipass = tmp_path / "_internal"
-    monkeypatch.setattr(wc.os, "name", "nt")
-    monkeypatch.setattr(wc.sys, "_MEIPASS", str(meipass), raising=False)
+    monkeypatch.setattr(wc, "os", _ModuleProxy(_real_os, name="nt"))
+    monkeypatch.setattr(wc, "sys", _ModuleProxy(_real_sys, _MEIPASS=str(meipass)))
 
     env = wc._build_subprocess_env(exe)
     parts = env["PATH"].split(wc.os.pathsep)
@@ -57,7 +72,7 @@ def test_build_subprocess_env_prepends_exe_dir_and_meipass(tmp_path, monkeypatch
 
 
 def test_format_whisper_cpp_error_explains_missing_dll(monkeypatch):
-    monkeypatch.setattr(wc.os, "name", "nt")
+    monkeypatch.setattr(wc, "os", _ModuleProxy(_real_os, name="nt"))
     msg = wc._format_whisper_cpp_error(-1073741515, [])
     assert "DLL" in msg
     assert "Visual C++" in msg

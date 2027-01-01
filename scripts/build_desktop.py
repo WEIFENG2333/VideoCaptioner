@@ -296,9 +296,14 @@ def stage_windows_runtime_dlls() -> None:
     if not internal.is_dir() or not bin_dir.is_dir():
         return
     lookup = {p.name.lower(): p for p in internal.iterdir() if p.is_file()}
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
     copied = []
     for dll_name in _WINDOWS_WHISPER_RUNTIME_DLLS:
         src = lookup.get(dll_name)
+        if src is None and system32.is_dir():
+            candidate = system32 / dll_name
+            if candidate.is_file():
+                src = candidate
         if src is None:
             continue
         dst = bin_dir / src.name
@@ -335,25 +340,36 @@ def verify_bundle() -> None:
         print(f"  7z (BCJ2 .7z extractor): {'present' if has_7z else 'MISSING'}")
         if not has_7z and os.environ.get("CI") == "true":
             raise RuntimeError("Missing bundled 7z.exe in Windows CI desktop build")
-        whisper_cli = data_root / "resource" / "bin" / "whisper-cli.exe"
-        if whisper_cli.exists():
-            # Verify whisper-cli starts with its own directory alone (catches missing VC++/OpenMP DLLs).
-            check_env = os.environ.copy()
-            check_env["PATH"] = str(whisper_cli.parent)
-            probe = subprocess.run(
-                [str(whisper_cli), "--help"],
-                cwd=str(whisper_cli.parent),
-                env=check_env,
-                capture_output=True,
-                text=True,
-                timeout=15,
+        bin_dir = data_root / "resource" / "bin"
+        whisper_cli = bin_dir / "whisper-cli.exe"
+        if not whisper_cli.exists():
+            raise RuntimeError(f"Missing bundled whisper-cli.exe: {whisper_cli}")
+        # Explicitly verify app-local VC++/OpenMP DLLs so clean machines don't rely on System32.
+        present_dlls = {p.name.lower() for p in bin_dir.iterdir() if p.is_file()}
+        missing_dlls = [
+            dll for dll in _WINDOWS_WHISPER_RUNTIME_DLLS if dll not in present_dlls
+        ]
+        if missing_dlls:
+            raise RuntimeError(
+                "Missing app-local VC++ runtime DLLs alongside whisper-cli.exe: "
+                + ", ".join(missing_dlls)
             )
-            if probe.returncode != 0:
-                raise RuntimeError(
-                    f"Bundled whisper-cli.exe failed self-check (code={probe.returncode}): "
-                    f"{probe.stderr.strip()[:300]}"
-                )
-            print("  whisper-cli.exe self-check: OK")
+        check_env = os.environ.copy()
+        check_env["PATH"] = str(bin_dir)
+        probe = subprocess.run(
+            [str(whisper_cli), "--help"],
+            cwd=str(bin_dir),
+            env=check_env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if probe.returncode != 0:
+            raise RuntimeError(
+                f"Bundled whisper-cli.exe failed self-check (code={probe.returncode}): "
+                f"{probe.stderr.strip()[:300]}"
+            )
+        print("  whisper-cli.exe self-check: OK")
     if platform.system() == "Darwin":
         # 软检查（不阻断构建）：缺它只是「系统声音」不可用，不是整包坏了。
         helper = data_root / "resource" / "bin" / "macsysaudio"

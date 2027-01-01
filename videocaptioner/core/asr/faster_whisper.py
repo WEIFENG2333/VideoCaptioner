@@ -312,7 +312,6 @@ class FasterWhisperASR(BaseASR):
             logger.debug("Faster Whisper command: %s", " ".join(cmd))
             callback(*ASRStatus.TRANSCRIBING.with_progress(5))
 
-            is_finish = False
             error_msg = ""
             returncode: Optional[int] = None
 
@@ -340,9 +339,7 @@ class FasterWhisperASR(BaseASR):
                             for _stream_name, line in reader.get_remaining_output():
                                 line = line.strip()
                                 if line:
-                                    if "Subtitles are written to" in line:
-                                        is_finish = True
-                                    elif "error" in line.lower():
+                                    if "error" in line.lower():
                                         error_msg += line
                                     else:
                                         logger.debug(line)
@@ -356,15 +353,10 @@ class FasterWhisperASR(BaseASR):
                             if line:
                                 if match := re.search(r"(\d+)%", line):
                                     progress = int(match.group(1))
-                                    if progress == 100:
-                                        is_finish = True
                                     mapped_progress = int(5 + (progress * 0.9))
                                     if mapped_progress > last_progress:
                                         last_progress = mapped_progress
                                         callback(mapped_progress, f"{mapped_progress}%")
-                                if "Subtitles are written to" in line:
-                                    is_finish = True
-                                    callback(*ASRStatus.COMPLETED.callback_tuple())
                                 if "error" in line.lower():
                                     error_msg += line
                                     logger.error(line)
@@ -386,7 +378,7 @@ class FasterWhisperASR(BaseASR):
             finally:
                 self.process = None
 
-            if not is_finish:
+            if returncode != 0:
                 if "1455" in error_msg:
                     raise RuntimeError(
                         "Windows 虚拟内存（页面文件）不足（WinError 1455），无法加载 CUDA 动态库。"
@@ -399,12 +391,16 @@ class FasterWhisperASR(BaseASR):
                         "CUDA 设备不可用，请将 Faster-Whisper 设备切换为 auto 或 cpu。"
                         + (f"\n原始错误：{error_msg}" if error_msg else "")
                     )
-                logger.error("Faster Whisper Error: %s", error_msg)
-                raise RuntimeError(error_msg or "Faster Whisper 转录失败")
+                logger.error(
+                    "Faster Whisper Error (code=%s): %s", returncode, error_msg
+                )
+                raise RuntimeError(
+                    error_msg or f"Faster Whisper 转录失败（退出码 {returncode}）"
+                )
 
-            # 判断是否识别成功
+            # 进程返回 0 且预期输出文件存在后才上报完成
             if not output_path.exists():
-                logger.debug("Faster Whisper 返回值: %s", returncode)
+                logger.error("Faster Whisper 输出文件不存在 (code=%s): %s", returncode, output_path)
                 raise RuntimeError(f"Faster Whisper 输出文件不存在: {output_path}")
 
             logger.debug("Faster Whisper ASR completed")

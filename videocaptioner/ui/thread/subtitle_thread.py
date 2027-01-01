@@ -187,10 +187,12 @@ class SubtitleThread(WorkerThread):
             self.checkpoint()
 
             # 6. 导出
-            emitted_path = self._export_stage(asr_data, config)
+            self._export_stage(asr_data, config)
             self.progress.emit(100, tr("t_subtitle.status.done"))
             logger.info("字幕处理完成")
-            self.finished.emit(self.task.video_path or "", emitted_path)
+            self.finished.emit(
+                self.task.video_path or "", self.task.output_path or ""
+            )
         finally:
             clear_task_context()
 
@@ -273,7 +275,7 @@ class SubtitleThread(WorkerThread):
                 logger.info("布局副本保存到：%s", save_path)
         return asr_data
 
-    def _export_stage(self, asr_data: ASRData, config: SubtitleConfig) -> str:
+    def _export_stage(self, asr_data: ASRData, config: SubtitleConfig) -> None:
         asr_data.save(
             save_path=self.task.output_path or "",
             ass_style=config.subtitle_style or "",
@@ -281,8 +283,8 @@ class SubtitleThread(WorkerThread):
         )
         logger.info("字幕保存到 %s", self.task.output_path)
 
-        # 全流程任务把字幕成品交付到视频旁（播放器 sidecar 约定），并把该持久路径
-        # 交给下游视频合成，避免合成完成后清理临时 task_dir 导致「重新生成」找不到字幕。
+        # 全流程任务的主输出在任务目录（subtitle.ass，保留分轨信息供合成/配音消费）；
+        # 字幕成品本身也交付到视频旁，遵循播放器 sidecar 约定。
         if self.task.need_next_task and self.task.video_path:
             tag = (
                 output_paths.language_tag(config.target_language)
@@ -294,8 +296,6 @@ class SubtitleThread(WorkerThread):
             )
             asr_data.to_srt(save_path=str(sidecar), layout=config.subtitle_layout)
             logger.info("字幕成品保存到 %s", sidecar)
-            return str(sidecar)
-        return self.task.output_path or ""
 
     # ----- 工具 -----
 

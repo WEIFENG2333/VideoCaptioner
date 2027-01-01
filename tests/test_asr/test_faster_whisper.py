@@ -209,3 +209,116 @@ def test_missing_output_file_does_not_attribute_error_on_cleared_process(
 
     with pytest.raises(RuntimeError, match="输出文件不存在"):
         asr._run()
+
+
+def test_nonzero_exit_fails_even_if_srt_and_completion_line_exist(
+    tmp_path, monkeypatch
+):
+    _, bin_dir, _ = _isolate_dirs(tmp_path, monkeypatch)
+    (bin_dir / "whisper-faster.exe").write_bytes(b"MZ_CPU")
+
+    asr = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="whisper-faster.exe",
+        whisper_model="tiny",
+        model_dir=str(tmp_path),
+        device="cpu",
+    )
+
+    class _FakeProc:
+        returncode = 1
+
+        def poll(self):
+            return 1
+
+    class _FakeReader:
+        def __init__(self, _proc):
+            pass
+
+        def start_reading(self):
+            pass
+
+        def get_remaining_output(self):
+            return [("stdout", "100%\n"), ("stdout", "Subtitles are written to out.srt\n")]
+
+        def get_output(self, timeout=0.1):
+            return None
+
+    class _FakeCtx:
+        def __init__(self, cmd):
+            self._cmd = cmd
+
+        def __enter__(self):
+            # Even if an SRT was partially written before the crash, nonzero exit must fail.
+            wav_path = next(Path(arg) for arg in self._cmd if arg.endswith(".wav"))
+            wav_path.with_suffix(".srt").write_text(
+                "1\n00:00:00,000 --> 00:00:01,000\npartial\n", encoding="utf-8"
+            )
+            return _FakeProc()
+
+        def __exit__(self, *args):
+            return False
+
+    events = []
+    monkeypatch.setattr(fw, "managed_popen", lambda cmd, **kw: _FakeCtx(cmd))
+    monkeypatch.setattr(fw, "StreamReader", _FakeReader)
+
+    with pytest.raises(RuntimeError, match="退出码 1"):
+        asr._run(callback=lambda p, m: events.append((p, m)))
+    assert all(p != 100 for p, _ in events)
+
+
+def test_zero_exit_with_srt_succeeds_without_completion_stdout_line(
+    tmp_path, monkeypatch
+):
+    _, bin_dir, _ = _isolate_dirs(tmp_path, monkeypatch)
+    (bin_dir / "whisper-faster.exe").write_bytes(b"MZ_CPU")
+
+    asr = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="whisper-faster.exe",
+        whisper_model="tiny",
+        model_dir=str(tmp_path),
+        device="cpu",
+    )
+
+    class _FakeProc:
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+    class _FakeReader:
+        def __init__(self, _proc):
+            pass
+
+        def start_reading(self):
+            pass
+
+        def get_remaining_output(self):
+            return []
+
+        def get_output(self, timeout=0.1):
+            return None
+
+    class _FakeCtx:
+        def __init__(self, cmd):
+            self._cmd = cmd
+
+        def __enter__(self):
+            wav_path = next(Path(arg) for arg in self._cmd if arg.endswith(".wav"))
+            wav_path.with_suffix(".srt").write_text(
+                "1\n00:00:00,000 --> 00:00:01,000\nshort clip\n", encoding="utf-8"
+            )
+            return _FakeProc()
+
+        def __exit__(self, *args):
+            return False
+
+    events = []
+    monkeypatch.setattr(fw, "managed_popen", lambda cmd, **kw: _FakeCtx(cmd))
+    monkeypatch.setattr(fw, "StreamReader", _FakeReader)
+
+    out = asr._run(callback=lambda p, m: events.append((p, m)))
+    assert "short clip" in out
+    assert sum(1 for p, _ in events if p == 100) == 1

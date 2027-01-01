@@ -45,6 +45,29 @@ class TestJianYingASRUnit:
             assert len(tid) == 16
             assert tid.isdigit()
 
+    def test_upload_commit_rejects_vod_response_metadata_error(self, monkeypatch):
+        class _FakeResp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {
+                    "ResponseMetadata": {
+                        "Error": {"Code": "InvalidSession", "Message": "session expired"}
+                    }
+                }
+
+        monkeypatch.setattr(jy.requests, "post", lambda *a, **kw: _FakeResp())
+        asr = JianYingASR(audio_input=b"RIFF", use_cache=False)
+        asr.access_key = "ak"
+        asr.secret_key = "sk"
+        asr.session_token = "tok"
+        asr.session_key = "sess"
+        asr.store_uri = "tos://uri"
+
+        with pytest.raises(RuntimeError, match="VOD commit failed"):
+            asr._upload_commit()
+
 
 @pytest.mark.integration
 @pytest.mark.slow

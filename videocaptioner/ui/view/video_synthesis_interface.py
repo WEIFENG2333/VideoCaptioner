@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
@@ -806,6 +807,7 @@ class VideoSynthesisInterface(QWidget):
         self._results: list[tuple[str, str]] = []
         self._active_task_dir: Optional[str] = None
         self._pipeline_task_dir: Optional[str] = None
+        self._regen_subtitle_dir: Optional[tempfile.TemporaryDirectory] = None
         self._config_signal_connections: list[tuple] = []
 
         self.controller = SynthesisController(self)
@@ -1360,7 +1362,41 @@ class VideoSynthesisInterface(QWidget):
             return True
         return False
 
+    def _clear_regen_subtitle_dir(self):
+        if self._regen_subtitle_dir is not None:
+            try:
+                self._regen_subtitle_dir.cleanup()
+            except OSError:
+                pass
+            self._regen_subtitle_dir = None
+
+    def _preserve_subtitle_before_cleanup(self):
+        """清理临时任务目录前，把其中的分轨字幕（如 subtitle.ass）暂存到本页私有临时目录，
+        让「重新生成」与配音仍能读到完整双轨字幕而不污染源视频目录。"""
+        if not self._active_task_dir or not self.subtitle_path:
+            return
+        if cfg.keep_intermediates.value:
+            return
+        src = Path(self.subtitle_path)
+        if not src.is_file():
+            return
+        try:
+            in_task_dir = src.resolve().is_relative_to(
+                Path(self._active_task_dir).resolve()
+            )
+        except OSError:
+            in_task_dir = False
+        if not in_task_dir:
+            return
+        self._clear_regen_subtitle_dir()
+        tmp_dir = tempfile.TemporaryDirectory(prefix="vc_synth_regen_")
+        preserved = Path(tmp_dir.name) / src.name
+        shutil.copy2(src, preserved)
+        self._regen_subtitle_dir = tmp_dir
+        self.subtitle_path = str(preserved)
+
     def set_subtitle_file(self, path: str):
+        self._clear_regen_subtitle_dir()
         self.subtitle_path = path
         if self.state == PageState.DONE:
             self.state = PageState.IDLE
@@ -1504,6 +1540,7 @@ class VideoSynthesisInterface(QWidget):
         self.bottomBar.setState(tr("synth.status.failed"), tr("synth.pill.failed"), "fail")
 
     def _on_completed(self, results: list):
+        self._preserve_subtitle_before_cleanup()
         output_paths.cleanup_task_dir(
             self._active_task_dir, keep=bool(cfg.keep_intermediates.value)
         )
@@ -1587,6 +1624,7 @@ class VideoSynthesisInterface(QWidget):
 
     def set_task(self, task: SynthesisTask):
         """外部（流水线）注入任务：填充输入文件与待清理的任务目录。"""
+        self._clear_regen_subtitle_dir()
         self.task = task
         self.subtitle_path = str(task.subtitle_path) if task.subtitle_path else None
         self.video_path = str(task.video_path) if task.video_path else None
@@ -1625,4 +1663,5 @@ class VideoSynthesisInterface(QWidget):
         self.controller.shutdown()
         if self._info_thread is not None:
             self._info_thread.stop()
+        self._clear_regen_subtitle_dir()
         super().closeEvent(event)

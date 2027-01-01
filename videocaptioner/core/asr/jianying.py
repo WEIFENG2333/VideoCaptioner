@@ -337,6 +337,10 @@ class JianYingASR(BaseASR):
             timeout=_HTTP_TIMEOUT,
         )
         response.raise_for_status()
+        resp_data = response.json()
+        vod_error = (resp_data.get("ResponseMetadata") or {}).get("Error")
+        if vod_error:
+            raise RuntimeError(f"VOD commit failed: {vod_error}")
         return self.store_uri
 
 
