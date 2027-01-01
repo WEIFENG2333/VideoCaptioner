@@ -693,7 +693,7 @@ class TaskCreationInterface(QWidget):
         self.errorCard = ErrorCard(parent=self)
         self.errorHost = top_aligned(self.errorCard)
         self.detailStack.addWidget(self.errorHost)
-        self.detailStack.setFixedHeight(136)
+        self.detailStack.setFixedHeight(118)
         column.addWidget(self.detailStack)
 
         center_row = QHBoxLayout()

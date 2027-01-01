@@ -787,7 +787,7 @@ class ParamsPanel(WorkbenchPanel):
         self.collapseButton.setToolTip(tr("transcribe.params.collapse_tip"))
         self.collapseButton.clicked.connect(self.collapseRequested)
         self.header.addRight(self.collapseButton)
-        # 仅失败态展示状态胶囊（“未连通”）；提供商已由服务卡片表达。
+        # 仅失败态展示状态胶囊（“转录失败”）；提供商已由服务卡片表达。
         self.statusPill = StatusPill("", "fail", self)
         self.statusPill.hide()
         self.header.addRight(self.statusPill)

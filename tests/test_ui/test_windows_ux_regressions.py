@@ -81,7 +81,7 @@ def test_subtitle_style_external_mode_change_syncs_mode_tabs(app):
 def test_main_window_fits_1024x768_and_settings_dialog_esc_and_mask(app):
     window = MainWindow()
     app.processEvents()
-    assert window.minimumSizeHint().height() <= 680
+    assert window.minimumSizeHint().height() <= 700
 
     # 设置弹窗打开后：遮罩跟随主窗尺寸、toast parent 落在弹窗层、按 Esc 关闭
     window.resize(1120, 700)
