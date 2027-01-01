@@ -31,6 +31,9 @@ from videocaptioner.ui.common.config import (
 from videocaptioner.ui.common.theme_tokens import app_palette
 from videocaptioner.ui.components.app_dialog import ConfirmDialog, InputDialog
 from videocaptioner.ui.components.caption_overlay import CaptionOverlay
+from videocaptioner.ui.components.dependency_download_dialog import (
+    DependencyDownloadDialog,
+)
 from videocaptioner.ui.components.live_caption.views import (
     MODE_ENDED,
     MODE_ERROR,
@@ -123,6 +126,7 @@ class LiveCaptionInterface(QWidget):
         s.recordOpened.connect(self._show_detail)
         s.exportClicked.connect(self._export_current)
         s.configClicked.connect(self._open_config)
+        s.errorActionClicked.connect(self._open_dependency_download)
         s.deviceChanged.connect(self._on_device)
         s.translateToggled.connect(
             lambda on: cfg.set(cfg.live_caption_translate, on, save=True))
@@ -562,12 +566,24 @@ class LiveCaptionInterface(QWidget):
             self._timer.stop()
             self._teardown_thread()
             self.session.set_mode(MODE_ERROR)
-            self.session.set_error(tr("live.error.start_failed"), friendly)
+            action_text = (
+                tr("doctor.btn.download_voxgate")
+                if "voxgate" in lowered
+                else None
+            )
+            self.session.set_error(
+                tr("live.error.start_failed"), friendly, action_text=action_text
+            )
             self.session.set_record_title(tr("live.error.start_failed"), tr("live.error.transcribe_failed"))
         except Exception:
             import logging
 
             logging.getLogger("live_caption_ui").exception("处理实时字幕错误时异常（已忽略）")
+
+    def _open_dependency_download(self) -> None:
+        dlg = DependencyDownloadDialog(parent=self)
+        dlg.exec()
+        self._reset_ready()
 
     def _tick(self) -> None:
         if self._thread is None or self._paused:

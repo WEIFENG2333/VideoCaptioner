@@ -1409,13 +1409,9 @@ class BatchProcessInterface(QWidget):
         """开始前校验当前模式依赖的外部配置，返回错误文案。"""
         stages = stages_for_mode(self.mode.key, bool(cfg.dubbing_enabled.value))
         if "subtitle" in stages:
-            needs_llm = (
-                bool(cfg.need_optimize.value)
-                or bool(cfg.need_split.value)
-                or (
-                    bool(cfg.need_translate.value)
-                    and cfg.translator_service.value == TranslatorServiceEnum.OPENAI
-                )
+            needs_llm = bool(cfg.need_optimize.value) or (
+                bool(cfg.need_translate.value)
+                and cfg.translator_service.value == TranslatorServiceEnum.OPENAI
             )
             if needs_llm:
                 config = TaskFactory.create_subtitle_config()

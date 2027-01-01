@@ -75,7 +75,6 @@ from videocaptioner.ui.components.workbench import (
     SectionLabel,
     StatusPill,
     ToggleCard,
-    ToggleSwitch,
     WorkbenchButton,
     WorkbenchPanel,
     apply_font,
@@ -649,10 +648,6 @@ class GeneratePanel(WorkbenchPanel):
             tr("synth.opt.bilingual_order"), self.bilingualOrderSelect, self
         )
         subtitle_layout.addWidget(self.bilingualOrderCard)
-        self.styleSwitch = ToggleSwitch(parent=self)
-        self.styleCard = OptionCard(tr("synth.opt.subtitle_style"), self.styleSwitch, self)
-        subtitle_layout.addWidget(self.styleCard)
-        self.styleCard.hide()
         self.renderModeSelect = PillSelect(self)
         self.renderModeCard = OptionCard(tr("synth.opt.render_mode"), self.renderModeSelect, self)
         subtitle_layout.addWidget(self.renderModeCard)
@@ -1250,7 +1245,6 @@ class VideoSynthesisInterface(QWidget):
         panel = self.generatePanel
         panel.subtitleSection.setVisible(add_subtitle)
         panel.dubbingSection.setVisible(add_dubbing)
-        panel.styleCard.hide()
         panel.qualityCard.setVisible(add_subtitle)
         show_full_dubbing = add_dubbing and not blocked
         panel.textTrackSelect.parentWidget().setVisible(show_full_dubbing)
@@ -1543,7 +1537,6 @@ class VideoSynthesisInterface(QWidget):
         self.subtitleButton.show()
         self.videoButton.show()
         self._sync_collapsed_controls()
-        self._open_result_folder()
 
     def _on_result_info(self, info: VideoInfo):
         self.resultThumb.setMedia(info.thumbnail_path, is_audio=False)

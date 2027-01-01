@@ -318,7 +318,7 @@ class Config(SettingsState):
     # ------------------- 字幕配置 -------------------
     need_optimize = SettingField("Subtitle", "NeedOptimize", False, BoolValidator())
     need_translate = SettingField("Subtitle", "NeedTranslate", False, BoolValidator())
-    need_split = SettingField("Subtitle", "NeedSplit", False, BoolValidator())
+    need_split = SettingField("Subtitle", "NeedSplit", True, BoolValidator())
     target_language = ChoiceSettingField(
         "Subtitle",
         "TargetLanguage",

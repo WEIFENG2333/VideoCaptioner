@@ -333,6 +333,7 @@ class SessionView(QWidget):
     sourceLanguageChanged = pyqtSignal(str)  # 发识别语言 code（auto 或 provider 支持的语言码）
     overlayToggled = pyqtSignal(bool)
     newSessionClicked = pyqtSignal()
+    errorActionClicked = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -384,8 +385,20 @@ class SessionView(QWidget):
         ml.addWidget(self._head)
 
         # 错误横幅：错误态不接管整页/藏侧栏，只在头部下方叠一条紧凑提示（侧栏保留设备选择+重试，
-        # 便于当场修复）。
+        # 便于当场修复）；缺失依赖（如 voxgate）时附加一键下载入口。
         self._error_banner = ErrorCard("", parent=self._main)
+        self._error_action_row = QWidget(self._error_banner)
+        eal = QHBoxLayout(self._error_action_row)
+        eal.setContentsMargins(0, 4, 0, 0)
+        eal.setSpacing(8)
+        self._error_action_btn = CompactButton(
+            tr("doctor.btn.download_voxgate"), AppIcon.DOWNLOAD, self._error_action_row
+        )
+        self._error_action_btn.clicked.connect(self.errorActionClicked.emit)
+        eal.addWidget(self._error_action_btn)
+        eal.addStretch(1)
+        self._error_action_row.setVisible(False)
+        self._error_banner.layout().addWidget(self._error_action_row)
         self._error_banner.setVisible(False)
         ml.addWidget(self._error_banner)
 
@@ -614,9 +627,16 @@ class SessionView(QWidget):
         self._title.setText(title)
         self._sub.setText(sub)
 
-    def set_error(self, title: str, detail: str) -> None:
+    def set_error(
+        self, title: str, detail: str, *, action_text: Optional[str] = None
+    ) -> None:
         # 标题走记录头（宿主 set_record_title），可操作的详情走顶部错误横幅。
         self._error_banner.setText(detail)
+        if action_text:
+            self._error_action_btn.setText(action_text)
+            self._error_action_row.setVisible(True)
+        else:
+            self._error_action_row.setVisible(False)
 
     def set_current_record(self, record: Optional[LiveCaptionRecord]) -> None:
         self._current_record = record
