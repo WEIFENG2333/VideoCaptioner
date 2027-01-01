@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -47,7 +48,7 @@ def build_dmg() -> Path:
         stage.mkdir()
         shutil.copytree(app, stage / app.name, symlinks=True)
         (stage / "Applications").symlink_to("/Applications")
-        _run([
+        cmd = [
             "hdiutil", "create",
             "-volname", "VideoCaptioner",
             "-srcfolder", str(stage),
@@ -55,7 +56,18 @@ def build_dmg() -> Path:
             "-format", "UDZO",
             "-ov",
             str(out),
-        ])
+        ]
+        # macOS CI 上 Spotlight/mds 偶发短暂占用新挂载卷导致 hdiutil 报 Resource busy，重试即可恢复。
+        for attempt in range(1, 5):
+            proc = _run(cmd, check=False)
+            if proc.returncode == 0:
+                break
+            out.unlink(missing_ok=True)
+            if attempt == 4:
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
+            wait = attempt * 4
+            print(f"⚠ hdiutil create failed (attempt {attempt}/4), retrying in {wait}s...")
+            time.sleep(wait)
     print(f"Created {out.relative_to(ROOT)}")
     return out
 
