@@ -594,7 +594,9 @@ class ModelManagerDialog(AppDialog):
             tr("modelmgr.footer.open_program_dir"), icon=AppIcon.FOLDER
         )
         self.openProgramDirButton.setToolTip(str(BIN_PATH))
-        self.openProgramDirButton.clicked.connect(lambda: self._open_dir(Path(BIN_PATH)))
+        self.openProgramDirButton.clicked.connect(
+            lambda: self._open_dir(self._program_dir(self._kind))
+        )
         self.addFooterStretch()
         self.dismissButton = self.addFooterButton(tr("common.close"))
         self.dismissButton.clicked.connect(lambda: self.done(0))
@@ -712,6 +714,21 @@ class ModelManagerDialog(AppDialog):
 
             return Path(cfg.faster_whisper_model_dir.value or MODEL_PATH)
         return Path(MODEL_PATH)
+
+    @staticmethod
+    def _program_dir(kind: str) -> Path:
+        """优先打开当前引擎实际探测到的程序所在目录（如内置 resource/bin 或 Faster-Whisper-XXL）。"""
+        from videocaptioner.core.download import detect_program
+
+        status = detect_program(kind)
+        if status.installed and status.path:
+            parent = Path(status.path).parent
+            try:
+                if parent.is_dir():
+                    return parent
+            except OSError:
+                pass
+        return Path(BIN_PATH)
 
     @staticmethod
     def _current_model_name(kind: str) -> str:

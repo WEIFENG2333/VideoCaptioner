@@ -16,6 +16,7 @@ from videocaptioner.core.subtitle.preview_cache import preview_path
 from videocaptioner.core.subtitle.preview_cache import prune as prune_preview_cache
 from videocaptioner.core.utils.logger import setup_logger
 from videocaptioner.core.utils.media_info import probe_media
+from videocaptioner.core.utils.subprocess_helper import managed_popen
 
 from .font_utils import FontType, get_font
 from .styles import RoundedBgStyle
@@ -330,7 +331,9 @@ def _run_ffmpeg_overlay(
 ) -> None:
     """运行单遍 FFmpeg overlay 合成，从 stderr 实时解析进度（30% → 100%）。"""
     logger.debug("FFmpeg cmd: %s", subprocess.list2cmdline(cmd))
-    process = subprocess.Popen(
+    stderr_tail: deque[str] = deque(maxlen=40)
+    last_pct = 30
+    with managed_popen(
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -338,10 +341,7 @@ def _run_ffmpeg_overlay(
         encoding="utf-8",
         errors="replace",
         creationflags=_NO_WINDOW,
-    )
-    stderr_tail: deque[str] = deque(maxlen=40)
-    last_pct = 30
-    try:
+    ) as process:
         assert process.stderr is not None
         while True:
             line = process.stderr.readline()
@@ -368,11 +368,6 @@ def _run_ffmpeg_overlay(
 
         if progress_callback:
             progress_callback(100, "合成完成")
-    except BaseException:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-        raise
 
 
 def render_rounded_video(
@@ -412,7 +407,9 @@ def render_rounded_video(
     style_config["layout"] = layout
     style = _scaled_style(RoundedBgStyle(**style_config), width, height)
 
-    with tempfile.TemporaryDirectory(prefix="rounded_subtitle_") as temp_dir:
+    with tempfile.TemporaryDirectory(
+        prefix="rounded_subtitle_", ignore_cleanup_errors=True
+    ) as temp_dir:
         temp_path = Path(temp_dir)
 
         # 步骤1: 渲染每条字幕并收集紧致字幕垂直带（进度 0-30%）

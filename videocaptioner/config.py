@@ -88,11 +88,19 @@ def find_binary(name: str, configured: str = "") -> Optional[str]:
     candidates.append(BUNDLED_BIN_PATH / exe)
     candidates.append(BIN_PATH / exe)
     for cand in candidates:
-        if cand.is_file() and cand.stat().st_size > 0 and os.access(cand, os.X_OK):
-            return str(cand)
+        try:
+            if cand.is_file() and cand.stat().st_size > 0 and os.access(cand, os.X_OK):
+                return str(cand)
+        except OSError:
+            continue
     found = shutil.which(exe)
-    if found and Path(found).exists() and Path(found).stat().st_size == 0:
-        return None
+    if found:
+        try:
+            resolved = Path(found)
+            if resolved.exists() and resolved.stat().st_size == 0:
+                return None
+        except OSError:
+            return None
     return found
 
 LOG_PATH = APPDATA_PATH / "logs"

@@ -8,9 +8,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Union
 
-from ...config import MODEL_PATH
+from ...config import BIN_PATH, MODEL_PATH, find_binary
 from ..utils.logger import setup_logger
-from ..utils.subprocess_helper import StreamReader
+from ..utils.subprocess_helper import StreamReader, managed_popen
 from .asr_data import ASRData, ASRDataSeg
 from .base import BaseASR
 from .status import ASRStatus
@@ -98,7 +98,12 @@ class WhisperCppASR(BaseASR):
 
         if not is_const_me_version:
             if sys.platform != "darwin":
-                whisper_params.append("--no-gpu")
+                try:
+                    has_gpu_marker = (Path(BIN_PATH) / ".whisper-cpp-gpu.installed").is_file()
+                except OSError:
+                    has_gpu_marker = False
+                if not has_gpu_marker:
+                    whisper_params.append("--no-gpu")
 
             whisper_params.extend(
                 ["--output-file", str(output_path.with_suffix(""))]
@@ -122,7 +127,7 @@ class WhisperCppASR(BaseASR):
 
         is_const_me_version = True if os.name == "nt" else False
 
-        with tempfile.TemporaryDirectory() as temp_path:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_path:
             temp_dir = Path(temp_path)
             wav_path = temp_dir / "whisper_cpp_audio.wav"
             output_path = wav_path.with_suffix(".srt")
@@ -147,8 +152,8 @@ class WhisperCppASR(BaseASR):
                 total_duration = self.audio_duration
                 logger.debug("Audio duration: %d seconds", total_duration)
 
-                # Start process
-                self.process = subprocess.Popen(
+                # Start process (tracked for clean cancellation)
+                with managed_popen(
                     whisper_params,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -156,66 +161,61 @@ class WhisperCppASR(BaseASR):
                     encoding="utf-8",
                     errors="replace",
                     bufsize=1,
-                )
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                ) as proc:
+                    self.process = proc
+                    logger.debug(f"Whisper.cpp process started, PID: {proc.pid}")
 
-                logger.debug(f"Whisper.cpp process started, PID: {self.process.pid}")
+                    reader = StreamReader(proc)
+                    reader.start_reading()
 
-                # Process output with StreamReader
-                reader = StreamReader(self.process)
-                reader.start_reading()
+                    last_progress = 0
 
-                last_progress = 0
+                    while True:
+                        if proc.poll() is not None:
+                            time.sleep(0.2)
+                            for stream_name, line in reader.get_remaining_output():
+                                if stream_name == "stderr":
+                                    logger.debug(f"[stderr] {line.strip()}")
+                            break
 
-                while True:
-                    # Check process status
-                    if self.process.poll() is not None:
-                        time.sleep(0.2)
-                        for stream_name, line in reader.get_remaining_output():
-                            if stream_name == "stderr":
+                        output = reader.get_output(timeout=0.1)
+                        if output:
+                            stream_name, line = output
+
+                            if stream_name == "stdout":
+                                logger.debug(f"[stdout] {line.strip()}")
+
+                                if " --> " in line and "[" in line:
+                                    try:
+                                        time_str = (
+                                            line.split("[")[1].split(" -->")[0].strip()
+                                        )
+                                        parts = time_str.split(":")
+                                        current_time = sum(
+                                            float(x) * y
+                                            for x, y in zip(reversed(parts), [1, 60, 3600])
+                                        )
+                                        progress = int(
+                                            min(current_time / total_duration * 100, 98)
+                                        )
+
+                                        if progress > last_progress:
+                                            last_progress = progress
+                                            callback(progress, f"{progress}%")
+                                    except (ValueError, IndexError) as e:
+                                        logger.debug(f"Progress parse failed: {e}")
+                            else:
                                 logger.debug(f"[stderr] {line.strip()}")
-                        break
 
-                    # Non-blocking output reading
-                    output = reader.get_output(timeout=0.1)
-                    if output:
-                        stream_name, line = output
-
-                        if stream_name == "stdout":
-                            logger.debug(f"[stdout] {line.strip()}")
-
-                            # Parse progress
-                            if " --> " in line and "[" in line:
-                                try:
-                                    time_str = (
-                                        line.split("[")[1].split(" -->")[0].strip()
-                                    )
-                                    parts = time_str.split(":")
-                                    current_time = sum(
-                                        float(x) * y
-                                        for x, y in zip(reversed(parts), [1, 60, 3600])
-                                    )
-                                    progress = int(
-                                        min(current_time / total_duration * 100, 98)
-                                    )
-
-                                    if progress > last_progress:
-                                        last_progress = progress
-                                        callback(progress, f"{progress}%")
-                                except (ValueError, IndexError) as e:
-                                    logger.debug(f"Progress parse failed: {e}")
-                        else:
-                            logger.debug(f"[stderr] {line.strip()}")
-
-                # Check return code
-                if self.process.returncode != 0:
-                    raise RuntimeError(
-                        f"Whisper.cpp failed with code: {self.process.returncode}"
-                    )
+                    if proc.returncode != 0:
+                        raise RuntimeError(
+                            f"Whisper.cpp failed with code: {proc.returncode}"
+                        )
 
                 callback(*ASRStatus.COMPLETED.callback_tuple())
                 logger.debug("Whisper.cpp ASR completed")
 
-                # Read result file
                 srt_path = output_path
                 if not srt_path.exists():
                     time.sleep(5)
@@ -226,14 +226,9 @@ class WhisperCppASR(BaseASR):
 
             except Exception as e:
                 logger.exception("ASR processing failed")
-                if self.process and self.process.poll() is None:
-                    self.process.terminate()
-                    try:
-                        self.process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        self.process.kill()
-                        self.process.wait()
-                raise RuntimeError(f"SRT generation failed: {str(e)}")
+                raise RuntimeError(f"SRT generation failed: {str(e)}") from e
+            finally:
+                self.process = None
 
     def _get_key(self):
         return f"{self.crc32_hex}-{self.need_word_time_stamp}-{self.model_path}-{self.language}"
@@ -263,16 +258,11 @@ class WhisperCppASR(BaseASR):
 
 def detect_whisper_executable() -> str:
     """Detect available whisper-cpp executable name."""
-    # Try new version first (whisper-cli)
-    if shutil.which("whisper-cli"):
-        return "whisper-cli"
-
-    # Fall back to old version (whisper-cpp)
-    if shutil.which("whisper-cpp"):
-        return "whisper-cpp"
-
-    # Neither found
-    raise RuntimeError("Neither 'whisper-cli' nor 'whisper-cpp' found in PATH. ")
+    for name in ("whisper-cli", "whisper-cpp"):
+        found = find_binary(name)
+        if found:
+            return found
+    raise RuntimeError("Neither 'whisper-cli' nor 'whisper-cpp' found in PATH.")
 
 
 if __name__ == "__main__":

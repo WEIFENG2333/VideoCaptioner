@@ -148,15 +148,25 @@ class SubtitleThread(WorkerThread):
                 self.update_all.emit(asr_data.to_json())
             self.checkpoint()
 
-            # 2. 验证 LLM（断句/校正/LLM 翻译任一需要）
-            if self._need_llm(config, asr_data):
+            # 2. 验证 LLM：校正或 LLM 翻译强依赖 LLM；仅断句时若有完整 LLM 配置则用 LLM，
+            # 未配置时允许降级走规则断句，不阻断免费 Bing/Google 翻译流程。
+            llm_ready = self._has_llm_credentials(config)
+            if self._requires_llm(config):
                 self.progress.emit(2, tr("t_subtitle.status.verifying_llm"))
                 _setup_llm_environment(config)
+                llm_ready = True
+            elif asr_data.is_word_timestamp() and llm_ready:
+                self.progress.emit(2, tr("t_subtitle.status.verifying_llm"))
+                try:
+                    _setup_llm_environment(config)
+                except Exception as exc:
+                    logger.warning("LLM 预检未通过，断句自动降级为规则分割: %s", exc)
+                    llm_ready = False
             self.checkpoint()
 
             # 3. 字词级字幕重新断句
             if asr_data.is_word_timestamp():
-                asr_data = self._split_stage(asr_data, config)
+                asr_data = self._split_stage(asr_data, config, use_llm=llm_ready)
             self.checkpoint()
 
             context_prompt = (
@@ -188,13 +198,15 @@ class SubtitleThread(WorkerThread):
 
     # ----- 流水线阶段 -----
 
-    def _split_stage(self, asr_data: ASRData, config: SubtitleConfig) -> ASRData:
+    def _split_stage(
+        self, asr_data: ASRData, config: SubtitleConfig, *, use_llm: bool = True
+    ) -> ASRData:
         update_stage("split")
         self.progress.emit(5, tr("t_subtitle.status.splitting"))
         logger.info("正在字幕断句...")
         splitter = SubtitleSplitter(
             thread_num=config.thread_num,
-            model=config.llm_model,
+            model=config.llm_model if use_llm else "",
             max_word_count_cjk=config.max_word_count_cjk,
             max_word_count_english=config.max_word_count_english,
         )
@@ -286,6 +298,17 @@ class SubtitleThread(WorkerThread):
             logger.info("字幕成品保存到 %s", sidecar)
 
     # ----- 工具 -----
+
+    @staticmethod
+    def _has_llm_credentials(config: SubtitleConfig) -> bool:
+        return bool(config.base_url and config.api_key and config.llm_model)
+
+    @staticmethod
+    def _requires_llm(config: SubtitleConfig) -> bool:
+        return config.need_optimize or (
+            config.need_translate
+            and config.translator_service not in _NON_LLM_TRANSLATORS
+        )
 
     @staticmethod
     def _need_llm(config: SubtitleConfig, asr_data: ASRData) -> bool:

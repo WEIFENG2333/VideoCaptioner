@@ -108,3 +108,16 @@ def test_app_dialog_done_cleans_up_infobar_manager(app):
     QTest.qWait(250)
     dialog.deleteLater()
     window.close()
+
+
+def test_settings_dialog_resize_card_safe_without_close_button(app):
+    """VC-0039 回归：构造期若尚未创建 closeButton，_resize_card 不抛 AttributeError。"""
+    from videocaptioner.ui.view.setting_interface import SettingsDialog
+
+    window = QWidget()
+    window.resize(1020, 760)
+    dialog = SettingsDialog(window)
+    del dialog.closeButton
+    dialog._resize_card()  # 不抛 AttributeError
+    dialog.deleteLater()
+    window.close()
