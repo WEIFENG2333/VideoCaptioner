@@ -69,16 +69,22 @@ def preprocess_segments(
     Returns:
         处理后的Segments列表
     """
+    filtered = [seg for seg in segments if not is_pure_punctuation(seg.text)]
     new_segments = []
-    for seg in segments:
-        if not is_pure_punctuation(seg.text):
-            text = seg.text.strip()
-            # 检查是否为需要空格分隔的语言（不包括CJK）
-            if is_space_separated_language(text):
-                if need_lower:
-                    text = text.lower()
-                seg.text = text + " "
-            new_segments.append(seg)
+    for idx, seg in enumerate(filtered):
+        text = seg.text.strip()
+        # 检查是否为需要空格分隔的语言（不包括CJK）
+        if is_space_separated_language(text):
+            if need_lower:
+                text = text.lower()
+            # 中文语境里的数字/范围词（如 "20-50" 后紧跟 "公斤"）不强插尾空格，
+            # 英文语境（后跟英文词如 "20-50 kg"）仍正常补空格。
+            next_is_cjk = (
+                idx + 1 < len(filtered) and is_mainly_cjk(filtered[idx + 1].text.strip())
+            )
+            is_numeric_token = all(ch.isdigit() or ch == "-" for ch in text)
+            seg.text = text if (is_numeric_token and next_is_cjk) else text + " "
+        new_segments.append(seg)
     return new_segments
 
 
@@ -200,13 +206,25 @@ class SubtitleSplitter:
         """
         total_segs = len(asr_data.segments)
         total_word_count = count_words(asr_data.to_txt())
-        words_per_segment = total_word_count // num_segments
+        words_per_segment = max(1, total_word_count // num_segments)
 
         if num_segments <= 1 or total_segs <= num_segments:
             return [asr_data]
 
-        # 计算初始分割点
-        split_indices = [i * words_per_segment for i in range(1, num_segments)]
+        # 按累计词数定位初始分割索引（避免用词数直接索引 segments 越界）
+        split_indices = []
+        cum_words = 0
+        next_target = words_per_segment
+        for idx, seg in enumerate(asr_data.segments):
+            cum_words += max(1, count_words(seg.text))
+            if cum_words >= next_target and idx < total_segs - 1:
+                split_indices.append(idx)
+                next_target += words_per_segment
+                if len(split_indices) >= num_segments - 1:
+                    break
+
+        if not split_indices:
+            return [asr_data]
 
         # 调整分割点:在附近寻找最大时间间隔
         adjusted_split_indices = []
@@ -267,9 +285,11 @@ class SubtitleSplitter:
         return processed_segments
 
     def _process_single_segment(self, asr_data_part: ASRData) -> List[ASRDataSeg]:
-        """处理单个Segments(带重试和降级)"""
+        """处理单个Segments(无模型直接走规则分割，有模型带降级)"""
         if not asr_data_part.segments:
             return []
+        if not self.model:
+            return self._process_by_rules(asr_data_part.segments)
         try:
             return self._process_by_llm(asr_data_part.segments)
         except Exception as e:
@@ -736,6 +756,12 @@ class SubtitleSplitter:
 
             # 处理匹配结果
             if best_ratio >= threshold and best_pos is not None:
+                # 保护性补回被跳过的中间片段，防止断句过程静默丢失字幕
+                if best_pos > asr_index:
+                    skipped = segments[asr_index:best_pos]
+                    if skipped:
+                        new_segments.extend(self._process_by_rules(skipped))
+
                 start_seg_index = best_pos
                 end_seg_index = best_pos + best_window_size - 1
 
@@ -749,14 +775,21 @@ class SubtitleSplitter:
                     merged_start_time = group[0].start_time
                     merged_end_time = group[-1].end_time
                     merged_seg = ASRDataSeg(
-                        merged_text, merged_start_time, merged_end_time
+                        merged_text.strip(), merged_start_time, merged_end_time
                     )
 
                     logger.debug(f"Merged segments: {merged_seg.text}")
 
-                    # 拆分超长Segments
-                    split_segs = self._split_long_segment(group)
-                    new_segments.extend(split_segs)
+                    # 仅超长时再拆分，正常匹配的句子直接保留
+                    max_wc = (
+                        self.max_word_count_cjk
+                        if is_mainly_cjk(merged_text)
+                        else self.max_word_count_english
+                    )
+                    if count_words(merged_text) > max_wc:
+                        new_segments.extend(self._split_long_segment(group))
+                    else:
+                        new_segments.append(merged_seg)
 
                 max_shift = MATCH_MAX_SHIFT
                 asr_index = end_seg_index + 1
@@ -767,6 +800,12 @@ class SubtitleSplitter:
                     raise ValueError(f"Unmatched sentences exceeded threshold {max_unmatched},processing aborted")
                 max_shift = MATCH_LARGE_SHIFT
                 asr_index = min(asr_index + 1, asr_len - 1)
+
+        # 兜底保留尾部未消费的剩余片段，避免视频结尾字幕被截断丢失
+        if asr_index < asr_len:
+            tail = segments[asr_index:]
+            if tail:
+                new_segments.extend(self._process_by_rules(tail))
 
         return new_segments
 

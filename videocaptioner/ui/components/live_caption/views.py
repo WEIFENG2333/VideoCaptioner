@@ -10,19 +10,20 @@ from __future__ import annotations
 from collections import deque
 from typing import List, Optional
 
-from PyQt5.QtCore import QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QRectF, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter
 from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from videocaptioner.core.realtime.recording.history import LiveCaptionRecord
-from videocaptioner.ui.common.app_icons import AppIcon
+from videocaptioner.ui.common.app_icons import AppIcon, render_svg_icon
 from videocaptioner.ui.common.theme_tokens import app_palette, rgba
 from videocaptioner.ui.components.live_caption.player import AudioPlayerBar
 from videocaptioner.ui.components.live_caption.transcript import (
@@ -333,6 +334,7 @@ class SessionView(QWidget):
     sourceLanguageChanged = pyqtSignal(str)  # 发识别语言 code（auto 或 provider 支持的语言码）
     overlayToggled = pyqtSignal(bool)
     newSessionClicked = pyqtSignal()
+    errorActionClicked = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -384,8 +386,26 @@ class SessionView(QWidget):
         ml.addWidget(self._head)
 
         # 错误横幅：错误态不接管整页/藏侧栏，只在头部下方叠一条紧凑提示（侧栏保留设备选择+重试，
-        # 便于当场修复）。
+        # 便于当场修复）；缺失依赖（如 voxgate）时附加键盘可达的一键下载按钮。
         self._error_banner = ErrorCard("", parent=self._main)
+        self._error_action_row = QWidget(self._error_banner)
+        eal = QHBoxLayout(self._error_action_row)
+        eal.setContentsMargins(0, 4, 0, 0)
+        eal.setSpacing(8)
+        self._error_action_btn = QPushButton(
+            tr("doctor.btn.download_voxgate"), self._error_action_row
+        )
+        self._error_action_btn.setIconSize(QSize(14, 14))
+        self._error_action_btn.setFixedHeight(32)
+        self._error_action_btn.setCursor(Qt.PointingHandCursor)  # type: ignore[arg-type]
+        self._error_action_btn.setFocusPolicy(Qt.StrongFocus)  # type: ignore[arg-type]
+        apply_font(self._error_action_btn, 13, 850)
+        self._sync_error_action_style()
+        self._error_action_btn.clicked.connect(self.errorActionClicked.emit)
+        eal.addWidget(self._error_action_btn)
+        eal.addStretch(1)
+        self._error_action_row.setVisible(False)
+        self._error_banner.layout().addWidget(self._error_action_row)
         self._error_banner.setVisible(False)
         ml.addWidget(self._error_banner)
 
@@ -614,9 +634,28 @@ class SessionView(QWidget):
         self._title.setText(title)
         self._sub.setText(sub)
 
-    def set_error(self, title: str, detail: str) -> None:
+    def _sync_error_action_style(self) -> None:
+        p = app_palette()
+        self._error_action_btn.setIcon(render_svg_icon(AppIcon.DOWNLOAD, p.text, 14))
+        self._error_action_btn.setStyleSheet(
+            f"QPushButton{{color:{p.text};background:{p.field};"
+            f"border:1px solid {p.line};border-radius:9px;padding:0 11px;}}"
+            f"QPushButton:hover{{background:{p.control_hover};border-color:{p.control_border_strong};}}"
+            f"QPushButton:pressed{{background:{p.selected};}}"
+            f"QPushButton:focus{{border-color:{p.accent};}}"
+        )
+
+    def set_error(
+        self, title: str, detail: str, *, action_text: Optional[str] = None
+    ) -> None:
         # 标题走记录头（宿主 set_record_title），可操作的详情走顶部错误横幅。
         self._error_banner.setText(detail)
+        if action_text:
+            self._sync_error_action_style()
+            self._error_action_btn.setText(action_text)
+            self._error_action_row.setVisible(True)
+        else:
+            self._error_action_row.setVisible(False)
 
     def set_current_record(self, record: Optional[LiveCaptionRecord]) -> None:
         self._current_record = record

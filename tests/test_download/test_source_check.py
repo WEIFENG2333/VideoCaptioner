@@ -127,7 +127,7 @@ class TestSourceCheck:
         assert "官方 MV" in result.detail and "Chrome 登录态" in result.detail
 
     def test_unavailable_only_after_browser_fallback_also_fails(self, monkeypatch):
-        """连浏览器登录态都被拒绝，才报不可用，且说明已尝试过兜底。"""
+        """连浏览器登录态与公开接口都被拒绝，才报不可用，且说明已尝试过兜底。"""
 
         class FailingYdl:
             def __init__(self, params):
@@ -150,6 +150,10 @@ class TestSourceCheck:
         )
         monkeypatch.setattr(
             "videocaptioner.core.download.net.detect_cookie_browsers", lambda: ["chrome"]
+        )
+        monkeypatch.setattr(
+            "videocaptioner.core.download.bilibili.probe_bilibili_title",
+            lambda _url, timeout=15: (_ for _ in ()).throw(RuntimeError("api blocked")),
         )
         result = check_download_source(DOWNLOAD_SOURCES[1])
         assert not result.success
@@ -180,6 +184,43 @@ class TestSourceCheck:
         monkeypatch.setattr(
             "videocaptioner.core.download.net.detect_cookie_browsers", lambda: []
         )
+        monkeypatch.setattr(
+            "videocaptioner.core.download.bilibili.probe_bilibili_title",
+            lambda _url, timeout=15: (_ for _ in ()).throw(RuntimeError("api blocked")),
+        )
         result = check_download_source(DOWNLOAD_SOURCES[1])
         assert not result.success
         assert "风控" in result.detail and "cookies.txt" in result.detail
+
+    def test_412_falls_back_to_bilibili_api_when_no_browser(self, monkeypatch):
+        """无浏览器登录态但 B 站公开 API 可解析 → 判定可用（与下载器兜底同源）。"""
+
+        class FailingYdl:
+            def __init__(self, params):
+                from http.cookiejar import CookieJar
+
+                self.cookiejar = CookieJar()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False, process=True):
+                raise RuntimeError("HTTP Error 412: Precondition Failed")
+
+        monkeypatch.setattr(yt_dlp, "YoutubeDL", FailingYdl)
+        monkeypatch.setattr(
+            "videocaptioner.core.download.net.fetch_bilibili_buvid", lambda **kw: {}
+        )
+        monkeypatch.setattr(
+            "videocaptioner.core.download.net.detect_cookie_browsers", lambda: []
+        )
+        monkeypatch.setattr(
+            "videocaptioner.core.download.bilibili.probe_bilibili_title",
+            lambda _url, timeout=15: "官方 MV",
+        )
+        result = check_download_source(DOWNLOAD_SOURCES[1])
+        assert result.success
+        assert "官方 MV" in result.detail and "公开接口" in result.detail

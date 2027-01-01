@@ -207,6 +207,22 @@ class TestSplitToWordsEdgeCases:
         assert "build" in texts
         assert "2024" in texts
 
+    def test_split_preserves_numeric_ranges_and_hyphenated_words(self):
+        """数值范围（20-50公斤）与连字符复合词（GPT-4）必须保留连字符。"""
+        from videocaptioner.core.split.split import preprocess_segments
+
+        asr_cn = ASRData([ASRDataSeg("省内20-50公斤选京东", 0, 3000)])
+        asr_cn.split_to_word_segments()
+        assert "20-50" in [seg.text for seg in asr_cn.segments]
+        merged_cn = "".join(seg.text for seg in preprocess_segments(asr_cn.segments))
+        assert merged_cn == "省内20-50公斤选京东"
+
+        asr_en = ASRData([ASRDataSeg("For 20-50 kg use GPT-4", 0, 3000)])
+        asr_en.split_to_word_segments()
+        texts_en = [seg.text for seg in asr_en.segments]
+        assert "20-50" in texts_en
+        assert "GPT-4" in texts_en
+
     def test_split_thai_with_combining_chars(self):
         """测试泰文带组合字符"""
         thai_text = "สวัสดี"  # 泰文 "你好"

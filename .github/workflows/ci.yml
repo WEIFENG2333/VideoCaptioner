@@ -25,7 +25,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libpulse-mainloop-glib0 libgl1
 
       - name: Install dependencies
         run: uv sync --frozen
@@ -42,7 +42,25 @@ jobs:
           QT_QPA_PLATFORM: offscreen
 
       - name: Unit tests
-        run: uv run pytest tests/test_cli tests/test_dubbing tests/test_i18n tests/test_update tests/test_feedback tests/test_asr/test_sensevoice_asr.py tests/test_asr/test_platform_utils.py -q
+        run: >
+          uv run pytest
+          tests/test_application
+          tests/test_asr
+          tests/test_cli
+          tests/test_download
+          tests/test_dubbing
+          tests/test_feedback
+          tests/test_i18n
+          tests/test_realtime
+          tests/test_split
+          tests/test_subtitle
+          tests/test_translate
+          tests/test_ui
+          tests/test_update
+          tests/test_utils
+          -q
+        env:
+          QT_QPA_PLATFORM: offscreen
 
       - name: Build package
         run: uv build

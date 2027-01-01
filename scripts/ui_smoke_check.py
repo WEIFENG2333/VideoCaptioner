@@ -883,7 +883,7 @@ def _check_transcription(output_dir: Path, app, screenshot_names: list[str]) -> 
     assert widget.errorBanner.isVisible()
     assert widget.errorBanner.text() == "smoke 测试失败原因"
     assert widget.paramsPanel.startButton.text() == "重新转录"
-    assert widget.paramsPanel.statusPill.text() == "未连通"
+    assert widget.paramsPanel.statusPill.text() == "转录失败"
     _grab(widget, output_dir, "transcription-failed-state", app)
     screenshot_names.append("transcription-failed-state")
 
@@ -983,14 +983,14 @@ def _check_subtitle(output_dir: Path, app, screenshot_names: list[str]) -> None:
     assert not cfg.subtitle_panel_collapsed.value
     assert not widget.tablePanel.headStartButton.isVisibleTo(widget.tablePanel)
 
-    # 配置未就绪态（断句开启但 LLM 未配置）。
-    cfg.set(cfg.need_split, True)
+    # 配置未就绪态（校正开启但 LLM 未配置；纯断句在无 LLM 时会自动降级为规则断句）。
+    cfg.set(cfg.need_optimize, True)
     widget._start_processing()
     app.processEvents()
     assert widget.state == PageState.FAILED
     assert widget.sidePanel.errorCard.isVisible()
     assert widget.sidePanel.primaryButton.text() == "打开处理配置"
-    cfg.set(cfg.need_split, False)
+    cfg.set(cfg.need_optimize, False)
     _grab(widget, output_dir, "subtitle-blocked-state", app)
     screenshot_names.append("subtitle-blocked-state")
     widget.close()

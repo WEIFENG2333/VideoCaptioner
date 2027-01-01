@@ -71,7 +71,7 @@ class SubtitleSettings:
     batch_size: int = 10
     need_optimize: bool = False
     need_translate: bool = False
-    need_split: bool = False
+    need_split: bool = True
     target_language: TargetLanguage = TargetLanguage.SIMPLIFIED_CHINESE
     max_word_count_cjk: int = 28
     max_word_count_english: int = 20

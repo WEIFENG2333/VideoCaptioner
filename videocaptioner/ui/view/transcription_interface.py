@@ -791,7 +791,7 @@ class ParamsPanel(WorkbenchPanel):
         self.collapseButton.setToolTip(tr("transcribe.params.collapse_tip"))
         self.collapseButton.clicked.connect(self.collapseRequested)
         self.header.addRight(self.collapseButton)
-        # 仅失败态展示状态胶囊（“未连通”）；提供商已由服务卡片表达。
+        # 仅失败态展示状态胶囊（“转录失败”）；提供商已由服务卡片表达。
         self.statusPill = StatusPill("", "fail", self)
         self.statusPill.hide()
         self.header.addRight(self.statusPill)
@@ -806,18 +806,24 @@ class ParamsPanel(WorkbenchPanel):
         self.languageSelect = PillSelect(self)
         self.trackSelect = PillSelect(self)
         self.outputSelect = PillSelect(self)
-        self.wordSwitch = ToggleSwitch(True, self)
+        self.wordSwitch = ToggleSwitch(False, self)
 
-        self.serviceRow = OptionCard(tr("transcribe.opt.service"), self.serviceSelect, self)
-        self.modelRow = OptionCard(tr("transcribe.opt.model"), self.modelSelect, self)
-        self.languageRow = OptionCard(tr("transcribe.opt.language"), self.languageSelect, self)
-        self.trackRow = OptionCard(tr("transcribe.opt.track"), self.trackSelect, self)
-        self.outputRow = OptionCard(tr("transcribe.opt.output"), self.outputSelect, self)
-        self.wordRow = OptionCard(tr("transcribe.opt.word_timestamp"), self.wordSwitch, self)
-        # 子布局统一间距：模型/音轨行按需隐藏时不会残留多余间距。
-        options = QVBoxLayout()
-        options.setContentsMargins(0, 18, 0, 0)
-        options.setSpacing(14)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore[arg-type]
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        scroll_host = QWidget(scroll)
+        options = QVBoxLayout(scroll_host)
+        options.setContentsMargins(0, 14, 0, 4)
+        options.setSpacing(12)
+
+        self.serviceRow = OptionCard(tr("transcribe.opt.service"), self.serviceSelect, scroll_host)
+        self.modelRow = OptionCard(tr("transcribe.opt.model"), self.modelSelect, scroll_host)
+        self.languageRow = OptionCard(tr("transcribe.opt.language"), self.languageSelect, scroll_host)
+        self.trackRow = OptionCard(tr("transcribe.opt.track"), self.trackSelect, scroll_host)
+        self.outputRow = OptionCard(tr("transcribe.opt.output"), self.outputSelect, scroll_host)
+        self.wordRow = OptionCard(tr("transcribe.opt.word_timestamp"), self.wordSwitch, scroll_host)
         for row in (
             self.serviceRow,
             self.modelRow,
@@ -827,10 +833,11 @@ class ParamsPanel(WorkbenchPanel):
             self.wordRow,
         ):
             options.addWidget(row)
-        self.bodyLayout.addLayout(options)
+        options.addStretch(1)
+        scroll.setWidget(scroll_host)
+        self.bodyLayout.addWidget(scroll, 1)
         self.trackRow.hide()
 
-        self.bodyLayout.addStretch(1)
         # 底部主按钮 48 高，与字幕处理 / 视频合成页右栏主按钮一致
         self.startButton = WorkbenchButton(
             tr("transcribe.btn.waiting_file"), AppIcon.PLAY, primary=False, height=48, parent=self
@@ -924,28 +931,38 @@ class ResultActionsPanel(WorkbenchPanel):
         self.header.addRight(self.configButton)
         self.bodyLayout.addWidget(self.header)
 
-        self.thumb = MediaThumb(self)
-        self.thumb.setFixedHeight(132)
-        self.bodyLayout.addWidget(self.thumb)
-        self.bodyLayout.addSpacing(16)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore[arg-type]
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }")
+        scroll_host = QWidget(scroll)
+        content = QVBoxLayout(scroll_host)
+        content.setContentsMargins(0, 4, 0, 0)
+        content.setSpacing(0)
 
-        self.titleLabel = AdaptiveTitleLabel(18, 860, 15, self)
+        self.thumb = MediaThumb(scroll_host)
+        self.thumb.setFixedHeight(132)
+        content.addWidget(self.thumb)
+        content.addSpacing(14)
+
+        self.titleLabel = AdaptiveTitleLabel(18, 860, 15, scroll_host)
         self.titleLabel.setObjectName("resultTitle")
-        self.bodyLayout.addWidget(self.titleLabel)
-        self.bodyLayout.addSpacing(12)
+        content.addWidget(self.titleLabel)
+        content.addSpacing(10)
 
         self.chipsRow = QHBoxLayout()
         self.chipsRow.setSpacing(9)
         self.chipsRow.addStretch(1)
-        self.bodyLayout.addLayout(self.chipsRow)
-        self.bodyLayout.addSpacing(16)
+        content.addLayout(self.chipsRow)
+        content.addSpacing(14)
 
-        self.fileCard = _ResultFileCard(self)
+        self.fileCard = _ResultFileCard(scroll_host)
         self.fileCard.setObjectName("resultFileCard")
         self.fileCard.setToolTip(tr("transcribe.result.open_file_tip"))
         self.fileCard.clicked.connect(self.openFileRequested)
         file_layout = QVBoxLayout(self.fileCard)
-        file_layout.setContentsMargins(22, 22, 22, 22)
+        file_layout.setContentsMargins(20, 18, 20, 18)
         file_layout.setSpacing(8)
         self.fileCardTitle = QLabel(tr("transcribe.result.file"), self.fileCard)
         self.fileCardTitle.setObjectName("resultFileTitle")
@@ -955,29 +972,31 @@ class ResultActionsPanel(WorkbenchPanel):
         self.pathLabel.setObjectName("resultFilePath")
         apply_font(self.pathLabel, 14, 720)
         file_layout.addWidget(self.pathLabel)
-        self.bodyLayout.addWidget(self.fileCard)
-        self.bodyLayout.addSpacing(16)
+        content.addWidget(self.fileCard)
+        content.addSpacing(14)
 
         self.openSubtitleButton = WorkbenchButton(
-            tr("transcribe.btn.open_subtitle"), AppIcon.RIGHT_ARROW, primary=True, height=48, parent=self
+            tr("transcribe.btn.open_subtitle"), AppIcon.RIGHT_ARROW, primary=True, height=48, parent=scroll_host
         )
         self.openSubtitleButton.clicked.connect(self.openSubtitleRequested)
-        self.bodyLayout.addWidget(self.openSubtitleButton)
-        self.bodyLayout.addSpacing(12)
+        content.addWidget(self.openSubtitleButton)
+        content.addSpacing(10)
         self.openFolderButton = WorkbenchButton(
-            tr("common.open_folder"), AppIcon.FOLDER, primary=False, parent=self
+            tr("common.open_folder"), AppIcon.FOLDER, primary=False, parent=scroll_host
         )
         self.openFolderButton.clicked.connect(self.openFolderRequested)
-        self.bodyLayout.addWidget(self.openFolderButton)
-        self.bodyLayout.addSpacing(16)
-        self.retryLink = ResultTextLink(tr("transcribe.btn.retranscribe"), self)
+        content.addWidget(self.openFolderButton)
+        content.addSpacing(14)
+        self.retryLink = ResultTextLink(tr("transcribe.btn.retranscribe"), scroll_host)
         self.retryLink.clicked.connect(self.retryRequested)
         retry_row = QHBoxLayout()
         retry_row.addStretch(1)
         retry_row.addWidget(self.retryLink)
         retry_row.addStretch(1)
-        self.bodyLayout.addLayout(retry_row)
-        self.bodyLayout.addStretch(1)
+        content.addLayout(retry_row)
+        content.addStretch(1)
+        scroll.setWidget(scroll_host)
+        self.bodyLayout.addWidget(scroll, 1)
         self.syncStyle()
 
     def setResult(self, *, title: str, chips: list[str], file_name: str):
@@ -1399,13 +1418,13 @@ class TranscriptionInterface(QWidget):
             PageState.READY: (tr("transcribe.btn.start"), AppIcon.PLAY, True, True),
             PageState.RUNNING: (tr("transcribe.btn.running"), AppIcon.SYNC, False, False),
             PageState.FAILED: (tr("transcribe.btn.retranscribe"), AppIcon.PLAY, True, True),
-            PageState.DONE: (tr("transcribe.btn.start"), AppIcon.PLAY, True, True),
+            PageState.DONE: (tr("transcribe.btn.open_subtitle"), AppIcon.RIGHT_ARROW, True, True),
         }
         text, icon, primary, enabled = buttons[state]
         self.paramsPanel.setButtonState(text, icon=icon, primary=primary, enabled=enabled)
 
         if state == PageState.FAILED:
-            self.paramsPanel.statusPill.setState(tr("transcribe.status.unreachable"), "fail")
+            self.paramsPanel.statusPill.setState(tr("transcribe.status.failed"), "fail")
             self.paramsPanel.statusPill.show()
         else:
             self.paramsPanel.statusPill.hide()

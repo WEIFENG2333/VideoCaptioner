@@ -1,4 +1,4 @@
-"""BcutASR integration tests."""
+"""BcutASR unit & integration tests."""
 
 import os
 from pathlib import Path
@@ -7,7 +7,139 @@ import pytest
 
 from tests.test_asr.conftest import assert_asr_result_valid
 from videocaptioner.core.asr import BcutASR
+from videocaptioner.core.asr import bcut as bcut_module
 from videocaptioner.core.asr.asr_data import ASRData
+
+
+class _DummyResponse:
+    def __init__(self, status_code=200, payload=None, headers=None):
+        self.status_code = status_code
+        self._payload = payload
+        self.headers = headers or {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+
+            raise requests.HTTPError(f"{self.status_code} Error")
+
+    def json(self):
+        return self._payload
+
+
+class TestBcutASROffline:
+    """Offline contract tests: direct session, buvid injection, 412 retry & error handling."""
+
+    def test_session_direct_connect_and_buvid_injection(self, monkeypatch):
+        buvid_calls = []
+        monkeypatch.setattr(
+            bcut_module.net,
+            "fetch_bilibili_buvid",
+            lambda: buvid_calls.append(1) or {"buvid3": "B3-TEST", "buvid4": "B4-TEST"},
+        )
+        asr = BcutASR(b"FAKE_AUDIO", use_cache=False)
+        assert asr.session.trust_env is False
+
+        seen_headers = []
+
+        def fake_request(method, url, **kwargs):
+            seen_headers.append((method, url, kwargs.get("headers", {})))
+            return _DummyResponse(200, {"code": 0, "data": {"state": 4, "result": "{}"}})
+
+        monkeypatch.setattr(asr.session, "request", fake_request)
+        data = asr.result(task_id="t1")
+        assert data["state"] == 4
+        assert len(buvid_calls) == 1
+        assert asr.session.cookies.get("buvid3", domain=".bilibili.com") == "B3-TEST"
+        assert asr.session.cookies.get("buvid4", domain=".bilibili.com") == "B4-TEST"
+        assert seen_headers[0][2]["Referer"] == "https://member.bilibili.com/"
+        assert "Chrome/" in seen_headers[0][2]["User-Agent"]
+
+    def test_412_refreshes_buvid_and_retries_to_success(self, monkeypatch):
+        buvid_seq = iter(
+            [
+                {"buvid3": "OLD-B3"},
+                {"buvid3": "FRESH-B3", "buvid4": "FRESH-B4"},
+            ]
+        )
+        monkeypatch.setattr(
+            bcut_module.net, "fetch_bilibili_buvid", lambda: next(buvid_seq)
+        )
+        monkeypatch.setattr(bcut_module.time, "sleep", lambda _s: None)
+
+        asr = BcutASR(b"FAKE_AUDIO", use_cache=False)
+        attempts = []
+
+        def fake_request(method, url, **kwargs):
+            attempts.append(asr.session.cookies.get("buvid3", domain=".bilibili.com"))
+            if len(attempts) == 1:
+                return _DummyResponse(412, None)
+            return _DummyResponse(200, {"code": 0, "data": {"state": 4, "result": "{}"}})
+
+        monkeypatch.setattr(asr.session, "request", fake_request)
+        data = asr.result(task_id="t2")
+        assert data["state"] == 4
+        assert attempts == ["OLD-B3", "FRESH-B3"]
+
+    def test_persistent_412_raises_friendly_chinese_error(self, monkeypatch):
+        monkeypatch.setattr(bcut_module.net, "fetch_bilibili_buvid", lambda: {"buvid3": "X"})
+        monkeypatch.setattr(bcut_module.time, "sleep", lambda _s: None)
+
+        asr = BcutASR(b"FAKE_AUDIO", use_cache=False)
+        monkeypatch.setattr(
+            asr.session, "request", lambda *a, **kw: _DummyResponse(412, None)
+        )
+        with pytest.raises(RuntimeError, match="412") as exc_info:
+            asr.result(task_id="t3")
+        assert "风控" in str(exc_info.value)
+
+    def test_upload_put_omits_bilibili_referer_and_state3_fails_fast(self, monkeypatch):
+        monkeypatch.setattr(bcut_module.net, "fetch_bilibili_buvid", lambda: {"buvid3": "X"})
+        monkeypatch.setattr(bcut_module.time, "sleep", lambda _s: None)
+
+        asr = BcutASR(b"AUDIO_BYTES", use_cache=False)
+        put_headers_seen = []
+
+        def fake_request(method, url, **kwargs):
+            if url == bcut_module.API_REQ_UPLOAD:
+                return _DummyResponse(
+                    200,
+                    {
+                        "code": 0,
+                        "data": {
+                            "in_boss_key": "k",
+                            "resource_id": "r",
+                            "upload_id": "u",
+                            "upload_urls": ["https://boss.example/part0"],
+                            "per_size": 1024,
+                        },
+                    },
+                )
+            if url == bcut_module.API_COMMIT_UPLOAD:
+                return _DummyResponse(
+                    200, {"code": 0, "data": {"download_url": "https://boss.example/dl"}}
+                )
+            if url == bcut_module.API_CREATE_TASK:
+                return _DummyResponse(200, {"code": 0, "data": {"task_id": "task-9"}})
+            if url == bcut_module.API_QUERY_RESULT:
+                return _DummyResponse(
+                    200, {"code": 0, "data": {"state": 3, "remark": "音频损坏"}}
+                )
+            raise AssertionError(f"unexpected url: {url}")
+
+        def fake_put(url, **kwargs):
+            put_headers_seen.append(kwargs.get("headers", {}))
+            return _DummyResponse(200, headers={"Etag": '"etag-0"'})
+
+        monkeypatch.setattr(asr.session, "request", fake_request)
+        monkeypatch.setattr(asr.session, "put", fake_put)
+
+        with pytest.raises(RuntimeError, match="音频损坏"):
+            asr._run()
+
+        assert len(put_headers_seen) == 1
+        assert "Referer" not in put_headers_seen[0]
+        assert "Origin" not in put_headers_seen[0]
 
 
 @pytest.mark.integration

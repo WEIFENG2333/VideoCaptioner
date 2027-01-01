@@ -104,6 +104,7 @@ def build_dubbing_config(
         llm_api_base=llm_api_base,
         llm_model=llm_model,
         mix_original_audio=resolved_mix,
+        duck_original_audio=(audio_mode == "duck"),
         original_audio_volume=resolved_original_volume,
         dubbed_audio_volume=dubbed_audio_volume,
         speaker_profiles=profiles,
@@ -205,7 +206,8 @@ def resolve_audio_mix(
     if audio_mode == "mix":
         return True, explicit_volume
     if audio_mode == "duck":
-        return True, min(explicit_volume, 0.12)
+        # 配合 sidechaincompress 动态闪避：无人声时保留适度原声背景，开口时自动压低。
+        return True, max(0.0, explicit_volume)
     raise ValueError(f"Invalid dubbing audio mode: {audio_mode}")
 
 

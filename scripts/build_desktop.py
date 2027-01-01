@@ -13,6 +13,12 @@ import sys
 import zipfile
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+    except (AttributeError, ValueError):
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 SPEC_FILE = ROOT / "VideoCaptioner.spec"
 BUILD_DIR = ROOT / "build"
@@ -147,6 +153,47 @@ def prepare_whisper_cpp() -> None:
     print(f"Bundled whisper-cli.exe into {runtime_bin.relative_to(ROOT)}")
 
 
+def prepare_7zip() -> None:
+    """Bundle 7-Zip CLI (7z.exe + 7z.dll) into runtime resources on Windows.
+
+    Faster-Whisper-XXL 官方 Windows .7z 包使用 BCJ2 压缩过滤器，纯 Python 的
+    py7zr 不支持；把 7z.exe + 7z.dll（~1.6MB）随 Windows 桌面包打入 resource/bin，
+    确保全版本 Windows 用户一键下载 GPU 运行程序都能稳定解压。
+    """
+    if platform.system() != "Windows":
+        return
+    runtime_bin = RUNTIME_DIR / "resource" / "bin"
+    runtime_bin.mkdir(parents=True, exist_ok=True)
+    if (runtime_bin / "7z.exe").exists():
+        print("7z.exe already prepared")
+        return
+
+    candidates = [
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip" / "7z.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "7-Zip" / "7z.exe",
+    ]
+    for name in ("7z", "7za"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(Path(found))
+
+    src = next((c for c in candidates if c.is_file()), None)
+    if src is None:
+        print("WARNING: 7z.exe not found; BCJ2 .7z extraction will rely on system tar.exe / 7-Zip")
+        return
+
+    copied = [src]
+    dll = src.parent / "7z.dll"
+    if src.name.lower() == "7z.exe" and dll.is_file():
+        copied.append(dll)
+    for item in copied:
+        dst = runtime_bin / item.name
+        if dst.exists():
+            dst.chmod(dst.stat().st_mode | stat.S_IWUSR)
+        shutil.copy2(item, dst)
+        print(f"Bundled {dst.relative_to(ROOT)}")
+
+
 def prepare_macsysaudio() -> None:
     """Build the macOS system-audio helper (ScreenCaptureKit) into runtime resources.
 
@@ -226,6 +273,47 @@ def _archive_dir(source: Path, archive: Path) -> None:
     print(f"Created {archive.relative_to(ROOT)}")
 
 
+_WINDOWS_WHISPER_RUNTIME_DLLS = (
+    "vcomp140.dll",
+    "msvcp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+)
+
+
+def stage_windows_runtime_dlls() -> None:
+    """Copy VC++ runtime DLLs alongside bundled Windows CLI binaries.
+
+    PyInstaller collects VC++/OpenMP DLLs into ``_internal/``, while
+    ``whisper-cli.exe`` and ``ggml-*.dll`` live under ``_internal/resource/bin/``.
+    Without the DLLs in the executable's own directory, launching ``whisper-cli``
+    fails on clean Windows machines with ``0xC0000135`` (STATUS_DLL_NOT_FOUND).
+    """
+    if platform.system() != "Windows":
+        return
+    internal = DIST_DIR / "VideoCaptioner" / "_internal"
+    bin_dir = internal / "resource" / "bin"
+    if not internal.is_dir() or not bin_dir.is_dir():
+        return
+    lookup = {p.name.lower(): p for p in internal.iterdir() if p.is_file()}
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    copied = []
+    for dll_name in _WINDOWS_WHISPER_RUNTIME_DLLS:
+        src = lookup.get(dll_name)
+        if src is None and system32.is_dir():
+            candidate = system32 / dll_name
+            if candidate.is_file():
+                src = candidate
+        if src is None:
+            continue
+        dst = bin_dir / src.name
+        if not dst.exists():
+            shutil.copy2(src, dst)
+            copied.append(src.name)
+    if copied:
+        print(f"Staged VC++ runtime DLLs into resource/bin: {', '.join(copied)}")
+
+
 def verify_bundle() -> None:
     bundle = DIST_DIR / "VideoCaptioner"
     if platform.system() == "Windows":
@@ -245,6 +333,43 @@ def verify_bundle() -> None:
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:
         raise RuntimeError("Missing bundled resources:\n  - " + "\n  - ".join(missing))
+    if platform.system() == "Windows":
+        seven_zip = data_root / "resource" / "bin" / "7z.exe"
+        seven_za = data_root / "resource" / "bin" / "7za.exe"
+        has_7z = seven_zip.exists() or seven_za.exists()
+        print(f"  7z (BCJ2 .7z extractor): {'present' if has_7z else 'MISSING'}")
+        if not has_7z and os.environ.get("CI") == "true":
+            raise RuntimeError("Missing bundled 7z.exe in Windows CI desktop build")
+        bin_dir = data_root / "resource" / "bin"
+        whisper_cli = bin_dir / "whisper-cli.exe"
+        if not whisper_cli.exists():
+            raise RuntimeError(f"Missing bundled whisper-cli.exe: {whisper_cli}")
+        # Explicitly verify app-local VC++/OpenMP DLLs so clean machines don't rely on System32.
+        present_dlls = {p.name.lower() for p in bin_dir.iterdir() if p.is_file()}
+        missing_dlls = [
+            dll for dll in _WINDOWS_WHISPER_RUNTIME_DLLS if dll not in present_dlls
+        ]
+        if missing_dlls:
+            raise RuntimeError(
+                "Missing app-local VC++ runtime DLLs alongside whisper-cli.exe: "
+                + ", ".join(missing_dlls)
+            )
+        check_env = os.environ.copy()
+        check_env["PATH"] = str(bin_dir)
+        probe = subprocess.run(
+            [str(whisper_cli), "--help"],
+            cwd=str(bin_dir),
+            env=check_env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if probe.returncode != 0:
+            raise RuntimeError(
+                f"Bundled whisper-cli.exe failed self-check (code={probe.returncode}): "
+                f"{probe.stderr.strip()[:300]}"
+            )
+        print("  whisper-cli.exe self-check: OK")
     if platform.system() == "Darwin":
         # 软检查（不阻断构建）：缺它只是「系统声音」不可用，不是整包坏了。
         helper = data_root / "resource" / "bin" / "macsysaudio"
@@ -277,8 +402,10 @@ def main() -> int:
     ensure_version_file(version)
     prepare_ffmpeg()
     prepare_whisper_cpp()
+    prepare_7zip()
     prepare_macsysaudio()
     build_pyinstaller()
+    stage_windows_runtime_dlls()
     verify_bundle()
     if not args.no_archive:
         archive(version)

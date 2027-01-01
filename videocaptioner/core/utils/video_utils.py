@@ -15,6 +15,7 @@ from ..subtitle.ass_renderer import render_ass_video
 from ..subtitle.ass_utils import auto_wrap_ass_file
 from ..subtitle.rounded_renderer import render_rounded_video
 from ..utils.logger import setup_logger
+from ..utils.subprocess_helper import SubprocessCancelled, managed_popen
 
 if TYPE_CHECKING:
     from videocaptioner.core.asr.asr_data import ASRData
@@ -96,31 +97,25 @@ def video2audio(input_file: str, output: str = "", audio_track_index: int = 0) -
     logger.debug(f"Audio conversion cmd: {' '.join(cmd)}")
 
     try:
-        result = subprocess.run(
+        with managed_popen(
             cmd,
-            capture_output=True,
-            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
             encoding="utf-8",
             errors="replace",
             creationflags=(
                 getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             ),
-        )
-        if result.returncode == 0 and Path(output).is_file():
-            logger.debug("Audio conversion complete")
-            return True
-        else:
-            logger.error("Audio conversion failed")
+        ) as proc:
+            _, stderr = proc.communicate()
+            if proc.returncode == 0 and Path(output).is_file():
+                logger.debug("Audio conversion complete")
+                return True
+            logger.error("FFmpeg execution failed (code=%s): %s", proc.returncode, (stderr or "")[-600:])
             return False
-    except subprocess.CalledProcessError as e:
-        logger.error("FFmpeg execution failed")
-        logger.error(f"Return code: {e.returncode}")
-        logger.error(f"Command: {' '.join(e.cmd)}")
-        if e.stdout:
-            logger.error(f"stdout: {e.stdout}")
-        if e.stderr:
-            logger.error(f"stderr: {e.stderr}")
-        return False
+    except SubprocessCancelled:
+        raise
     except Exception as e:
         logger.exception(f"音频转换出错: {str(e)}")
         return False
@@ -230,30 +225,24 @@ def add_subtitles(
                 output,
             ]
             logger.debug(f"FFmpeg soft subtitle cmd: {' '.join(cmd)}")
-            try:
-                subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    check=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=(
-                        getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                        if os.name == "nt"
-                        else 0
-                    ),
-                )
+            with managed_popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=(
+                    getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    if os.name == "nt"
+                    else 0
+                ),
+            ) as proc:
+                _, stderr = proc.communicate()
+                if proc.returncode != 0:
+                    logger.error("FFmpeg soft subtitle failed (code=%s): %s", proc.returncode, (stderr or "")[-600:])
+                    raise subprocess.CalledProcessError(proc.returncode, cmd, output="", stderr=stderr)
                 logger.debug("Soft subtitle added")
-            except subprocess.CalledProcessError as e:
-                logger.error("FFmpeg soft subtitle failed")
-                logger.error(f"Return code: {e.returncode}")
-                logger.error(f"Command: {' '.join(e.cmd)}")
-                if e.stdout:
-                    logger.error(f"stdout: {e.stdout}")
-                if e.stderr:
-                    logger.error(f"stderr: {e.stderr}")
-                raise
         else:
             # 使用硬字幕
             subtitle_path_escaped = (
@@ -298,23 +287,20 @@ def add_subtitles(
             cmd_str = subprocess.list2cmdline(cmd)
             logger.debug(f"FFmpeg hard subtitle cmd: {cmd_str}")
 
-            process = None
-            try:
-                process = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=(
-                        getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                        if os.name == "nt"
-                        else 0
-                    ),
-                )
-
-                # 实时Reading输出并调用回调函数
+            with managed_popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=(
+                    getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    if os.name == "nt"
+                    else 0
+                ),
+            ) as process:
+                assert process.stderr is not None
                 total_duration = None
                 current_time = 0
 
@@ -334,7 +320,6 @@ def add_subtitles(
                             total_duration = h * 3600 + m * 60 + s
                             logger.debug(f"Video duration: {total_duration}秒")
 
-                    # 解析当前处理时间
                     time_match = re.search(
                         r"time=(\d{2}):(\d{2}):(\d{2}\.\d{2})", output_line
                     )
@@ -342,7 +327,6 @@ def add_subtitles(
                         h, m, s = map(float, time_match.groups())
                         current_time = h * 3600 + m * 60 + s
 
-                    # 计算进度百分比
                     if total_duration:
                         progress = (current_time / total_duration) * 100
                         progress_callback(f"{round(progress)}", "正在合成")
@@ -350,29 +334,12 @@ def add_subtitles(
                 if progress_callback:
                     progress_callback("100", "合成完成")
 
-                # 检查进程的Return code
                 return_code = process.wait()
                 if return_code != 0:
                     error_info = process.stderr.read()
-                    logger.error("FFmpeg hard subtitle failed")
-                    logger.error(f"Return code: {return_code}")
-                    logger.error(f"Command: {cmd_str}")
-                    if error_info:
-                        logger.error(f"Error output: {error_info}")
-                    raise Exception(f"FFmpeg Return code: {return_code}")
+                    logger.error("FFmpeg hard subtitle failed (code=%s): %s", return_code, error_info or "")
+                    raise RuntimeError(f"FFmpeg Return code: {return_code}")
                 logger.debug("Video synthesis complete")
-
-            except subprocess.SubprocessError as e:
-                logger.error("FFmpeg process error")
-                logger.error(f"Error: {str(e)}")
-                if process and process.poll() is None:
-                    process.kill()
-                raise
-            except Exception as e:
-                logger.error(f"视频合成过程出错: {str(e)}")
-                if process and process.poll() is None:
-                    process.kill()
-                raise
 
 
 def add_subtitles_with_style(

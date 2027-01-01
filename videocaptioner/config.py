@@ -88,9 +88,20 @@ def find_binary(name: str, configured: str = "") -> Optional[str]:
     candidates.append(BUNDLED_BIN_PATH / exe)
     candidates.append(BIN_PATH / exe)
     for cand in candidates:
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return str(cand)
-    return shutil.which(exe)
+        try:
+            if cand.is_file() and cand.stat().st_size > 0 and os.access(cand, os.X_OK):
+                return str(cand)
+        except OSError:
+            continue
+    found = shutil.which(exe)
+    if found:
+        try:
+            resolved = Path(found)
+            if resolved.exists() and resolved.stat().st_size == 0:
+                return None
+        except OSError:
+            return None
+    return found
 
 LOG_PATH = APPDATA_PATH / "logs"
 LLM_LOG_FILE = LOG_PATH / "llm_requests.jsonl"

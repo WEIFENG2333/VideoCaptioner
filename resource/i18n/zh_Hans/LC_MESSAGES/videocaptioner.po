@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-29 22:46+0800\n"
+"POT-Creation-Date: 2027-01-01 08:25-0800\n"
 "PO-Revision-Date: 2026-06-21 23:08+0800\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: zh_Hans\n"
@@ -3537,7 +3537,7 @@ msgid "settings.translate.split"
 msgstr "字幕断句"
 
 msgid "settings.translate.split.desc"
-msgstr "按字数和语义重新切分长字幕。"
+msgstr "按字数和语义重新切分长字幕（未配置大模型时自动按规则断句）。"
 
 msgid "settings.translate.target_language"
 msgstr "目标语言"
@@ -4106,9 +4106,6 @@ msgstr "样式"
 msgid "synth.opt.subtitle_mode"
 msgstr "字幕方式"
 
-msgid "synth.opt.subtitle_style"
-msgstr "字幕样式"
-
 msgid "synth.opt.text_track"
 msgstr "文本轨道"
 
@@ -4531,9 +4528,6 @@ msgstr "待开始"
 
 msgid "transcribe.status.running"
 msgstr "转录中"
-
-msgid "transcribe.status.unreachable"
-msgstr "未连通"
 
 msgid "transcribe.text_preview.done"
 msgstr "转录完成"

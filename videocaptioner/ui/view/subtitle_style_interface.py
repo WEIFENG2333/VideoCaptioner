@@ -297,8 +297,8 @@ class SubtitleStyleInterface(QWidget):
         layout.setSpacing(0)
 
         head = QHBoxLayout()
-        head.setContentsMargins(14, 10, 14, 10)
-        head.setSpacing(12)
+        head.setContentsMargins(12, 10, 12, 10)
+        head.setSpacing(8)
         is_rounded = self._renderer_key() == "rounded"
         self.modeTabs = FilterTabs(
             [("ass", tr("substyle.mode.ass")), ("rounded", tr("substyle.mode.rounded"))]
@@ -310,8 +310,10 @@ class SubtitleStyleInterface(QWidget):
         self.countChip = StatusPill("", "neutral")
         head.addWidget(self.countChip)
         self.newButton = WorkbenchButton(tr("substyle.dock.new"), AppIcon.ADD, primary=True, height=34)
+        self.newButton.setMinimumWidth(0)
         self.newButton.clicked.connect(self._on_new_style)
         self.folderButton = WorkbenchButton(tr("substyle.dock.folder"), AppIcon.FOLDER, height=34)
+        self.folderButton.setMinimumWidth(0)
         self.folderButton.clicked.connect(lambda: open_folder(str(USER_SUBTITLE_STYLE_PATH)))
         head.addWidget(self.newButton)
         head.addWidget(self.folderButton)
@@ -419,6 +421,10 @@ class SubtitleStyleInterface(QWidget):
         return "rounded" if mode == SubtitleRenderModeEnum.ROUNDED_BG else "ass"
 
     def _on_mode_changed(self, key: str, initial: bool = False):
+        if hasattr(self, "modeTabs") and self.modeTabs.current() != key:
+            self.modeTabs.blockSignals(True)
+            self.modeTabs.setCurrent(key)
+            self.modeTabs.blockSignals(False)
         mode = (
             SubtitleRenderModeEnum.ROUNDED_BG
             if key == "rounded"

@@ -17,6 +17,7 @@ from qfluentwidgets import InfoBar, InfoBarPosition
 from videocaptioner.core.realtime.audio.capture import AudioDevice, list_input_devices
 from videocaptioner.core.realtime.audio.system_mac import system_audio_supported
 from videocaptioner.core.realtime.backends.base import TranscriberState
+from videocaptioner.core.realtime.backends.voxgate import find_voxgate_binary
 from videocaptioner.core.realtime.config import LiveCaptionConfig, LiveCaptionSource
 from videocaptioner.core.realtime.recording.history import (
     LiveCaptionRecord,
@@ -31,6 +32,9 @@ from videocaptioner.ui.common.config import (
 from videocaptioner.ui.common.theme_tokens import app_palette
 from videocaptioner.ui.components.app_dialog import ConfirmDialog, InputDialog
 from videocaptioner.ui.components.caption_overlay import CaptionOverlay
+from videocaptioner.ui.components.dependency_download_dialog import (
+    DependencyDownloadDialog,
+)
 from videocaptioner.ui.components.live_caption.views import (
     MODE_ENDED,
     MODE_ERROR,
@@ -123,6 +127,7 @@ class LiveCaptionInterface(QWidget):
         s.recordOpened.connect(self._show_detail)
         s.exportClicked.connect(self._export_current)
         s.configClicked.connect(self._open_config)
+        s.errorActionClicked.connect(self._open_dependency_download)
         s.deviceChanged.connect(self._on_device)
         s.translateToggled.connect(
             lambda on: cfg.set(cfg.live_caption_translate, on, save=True))
@@ -551,6 +556,17 @@ class LiveCaptionInterface(QWidget):
             self.session.set_timer("00:00", tr("live.status.waiting"))
             self.session.set_record_title(tr("live.ready.title"), tr("live.ready.desc"))
 
+    @staticmethod
+    def _is_voxgate_missing_error(message: str) -> bool:
+        """只有明确提示未找到 voxgate 且当前确实找不到可执行文件时，才展示下载入口。"""
+        lowered = message.lower()
+        looks_missing = "未找到 voxgate" in message or (
+            "voxgate" in lowered and "not found" in lowered
+        )
+        if not looks_missing:
+            return False
+        return find_voxgate_binary(cfg.get(cfg.live_caption_voxgate_binary)) is None
+
     def _on_error(self, message: str) -> None:
         try:
             self._errored = True
@@ -562,12 +578,25 @@ class LiveCaptionInterface(QWidget):
             self._timer.stop()
             self._teardown_thread()
             self.session.set_mode(MODE_ERROR)
-            self.session.set_error(tr("live.error.start_failed"), friendly)
+            action_text = (
+                tr("doctor.btn.download_voxgate")
+                if self._is_voxgate_missing_error(message)
+                else None
+            )
+            self.session.set_error(
+                tr("live.error.start_failed"), friendly, action_text=action_text
+            )
             self.session.set_record_title(tr("live.error.start_failed"), tr("live.error.transcribe_failed"))
         except Exception:
             import logging
 
             logging.getLogger("live_caption_ui").exception("处理实时字幕错误时异常（已忽略）")
+
+    def _open_dependency_download(self) -> None:
+        dlg = DependencyDownloadDialog(parent=self)
+        dlg.exec()
+        if find_voxgate_binary(cfg.get(cfg.live_caption_voxgate_binary)) is not None:
+            self._reset_ready()
 
     def _tick(self) -> None:
         if self._thread is None or self._paused:

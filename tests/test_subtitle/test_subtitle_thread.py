@@ -336,6 +336,49 @@ class TestSubtitleThreadFullPipeline:
         assert "output" in results
 
 
+class TestSubtitleThreadSidecarDelivery:
+    """Pipeline mode keeps track-aware ASS for downstream stages and writes playback sidecar SRT."""
+
+    def test_pipeline_emits_track_aware_ass_and_writes_playback_sidecar(
+        self, subtitle_file, tmp_path, base_config
+    ):
+        video = tmp_path / "demo.mp4"
+        video.write_bytes(b"fake")
+        task_dir = tmp_path / "work" / "transcribe" / "20270102-000000-demo"
+        task_dir.mkdir(parents=True)
+        temp_ass = task_dir / "subtitle.ass"
+
+        task = SubtitleTask(
+            subtitle_path=subtitle_file,
+            video_path=str(video),
+            subtitle_config=base_config,
+            output_path=str(temp_ass),
+            task_dir=str(task_dir),
+            need_next_task=True,
+        )
+        thread = SubtitleThread(task)
+        finished_args = []
+        errors = []
+        loop = QEventLoop()
+        thread.finished.connect(lambda v, o: (finished_args.append((v, o)), loop.quit()))
+        thread.error.connect(lambda e: (errors.append(e), loop.quit()))
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        timer.start(10000)
+        thread.start()
+        loop.exec_()
+
+        assert not errors, f"Failed: {errors}"
+        assert len(finished_args) == 1
+        video_out, subtitle_out = finished_args[0]
+        assert Path(video_out) == video
+        assert Path(subtitle_out) == temp_ass
+        assert temp_ass.exists()
+        sidecars = list(video.parent.glob("demo.*.srt"))
+        assert len(sidecars) == 1
+
+
 class TestSubtitleThreadError:
     """Test error handling."""
 

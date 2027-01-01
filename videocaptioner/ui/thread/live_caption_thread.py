@@ -50,8 +50,8 @@ class LiveCaptionThread(WorkerThread):
             store=self._store,
         )
         self._session = session
-        session.start()
         try:
+            session.start()
             session.pump(self.checkpoint)  # 阻塞直到 stop / 取消 / 致命失败
         finally:
             session.stop()

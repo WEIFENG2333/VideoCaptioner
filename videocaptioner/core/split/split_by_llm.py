@@ -121,12 +121,18 @@ def _validate_split_result(
         return False, "No segments found. Split the text with <br> tags."
 
     # 检查内容是否被修改（使用difflib精确定位差异）
-    original_cleaned = re.sub(r"\s+", " ", original_text)
+    # 对比一致性时忽略标点前后空格差异：原文常出现 "man.You too." 无空格粘连，
+    # LLM 插入 <br> 后重拼会自然变为 "man. You too."，不应误判为改写内容。
+    def _normalize_for_compare(raw: str) -> str:
+        compact = re.sub(r"\s+", " ", raw).strip()
+        return re.sub(r"\s*([.,!?;:，。！？；：、])\s*", r"\1", compact)
+
+    original_cleaned = _normalize_for_compare(original_text)
     text_is_cjk = is_mainly_cjk(original_cleaned)
 
     merged_char = "" if text_is_cjk else " "
     merged = merged_char.join(split_result)
-    merged_cleaned = re.sub(r"\s+", " ", merged)
+    merged_cleaned = _normalize_for_compare(merged)
 
     # 使用SequenceMatcher计算相似度和差异
     matcher = difflib.SequenceMatcher(None, original_cleaned, merged_cleaned)

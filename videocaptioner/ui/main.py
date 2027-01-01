@@ -6,9 +6,11 @@ import sys
 
 
 def _install_app_font(app):
-    """加载内置霞鹜文楷并设为全局 UI 字体（Windows 缺省字体没有中文字形，会回退宋体）。
+    """配置清晰易读的全局 UI 字体，并同步替换 qfluent 的 getFont 字族表。
 
-    qfluent 控件走自己的 getFont 字族表，需一并替换。
+    Windows 1080p 非高分屏上，手写体（霞鹜文楷）在 12-14px 下笔画偏细发虚，
+    因此 Windows 优先使用系统 ClearType 清晰渲染的 Microsoft YaHei UI / Segoe UI，
+    仅将内置霞鹜文楷保留为兜底字族（字幕渲染样式不受此影响）。
     """
     import qfluentwidgets
     from PyQt5.QtGui import QFont, QFontDatabase
@@ -16,18 +18,35 @@ def _install_app_font(app):
 
     from videocaptioner.config import FONTS_PATH
 
-    families = []
+    wenkai_families = []
     font_id = QFontDatabase.addApplicationFont(str(FONTS_PATH / "LXGWWenKai-Regular.ttf"))
     if font_id != -1:
-        families = list(QFontDatabase.applicationFontFamilies(font_id))
-    families += [
-        "Segoe UI",
-        "Microsoft YaHei UI",
-        "Microsoft YaHei",
-        "PingFang SC",
-        "Helvetica Neue",
-        "Arial",
-    ]
+        wenkai_families = list(QFontDatabase.applicationFontFamilies(font_id))
+
+    if platform.system() == "Windows":
+        families = [
+            "Microsoft YaHei UI",
+            "Segoe UI",
+            "Microsoft YaHei",
+            *wenkai_families,
+            "Arial",
+        ]
+    elif platform.system() == "Darwin":
+        families = [
+            "PingFang SC",
+            "Helvetica Neue",
+            *wenkai_families,
+            "Arial",
+        ]
+    else:
+        families = [
+            *wenkai_families,
+            "Noto Sans CJK SC",
+            "Segoe UI",
+            "Microsoft YaHei UI",
+            "Helvetica Neue",
+            "Arial",
+        ]
 
     font = app.font()
     font.setFamilies(families)
@@ -84,6 +103,12 @@ def main():
         sys.stdout = _stdout
 
     from videocaptioner.ui.common.config import ThemeMode, cfg
+    from videocaptioner.ui.common.infobar_guard import (
+        cleanup_infobar_managers,
+        install_infobar_guard,
+    )
+
+    install_infobar_guard()
 
     def _to_qfluent_theme(theme: ThemeMode) -> Theme:
         if theme == ThemeMode.LIGHT:
@@ -127,6 +152,7 @@ def main():
 
     app = QApplication(sys.argv)
     app.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)  # type: ignore
+    app.aboutToQuit.connect(cleanup_infobar_managers)
 
     # 单实例保护：重复双击桌面图标时唤醒已有主窗口，防止双开争抢配置与缓存。
     allow_multi = (

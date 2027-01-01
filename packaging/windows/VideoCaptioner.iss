@@ -32,6 +32,9 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
 PrivilegesRequired=lowest
+CloseApplications=force
+CloseApplicationsFilter=*.exe
+RestartApplications=no
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBase}
 UninstallDisplayIcon={app}\{#AppName}.exe
@@ -40,10 +43,13 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Languages]
+#ifdef HasChinese
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion

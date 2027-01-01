@@ -159,6 +159,174 @@ def test_validate_7z_part_uses_underlying_archive_suffix(tmp_path):
 
     deps._validate_archive(archive)
 
+    fake_html = tmp_path / "broken.7z.part"
+    fake_html.write_text("<html>502 Bad Gateway</html>", encoding="utf-8")
+    with pytest.raises(deps.DownloadError):
+        deps._validate_archive(fake_html)
+
+
+def test_extract_7z_prefers_native_7z_over_py7zr(tmp_path, monkeypatch):
+    archive = tmp_path / "pkg.7z"
+    archive.write_bytes(deps._SEVENZIP_MAGIC + b"dummy")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    invoked = []
+
+    monkeypatch.setattr(deps, "_find_7z_executable", lambda: "/mock/7z")
+    monkeypatch.setattr(deps, "_find_bsdtar_executable", lambda: "/mock/bsdtar")
+
+    def fake_run(cmd, **kwargs):
+        invoked.append(cmd)
+        target = dest / "Faster-Whisper-XXL" / "faster-whisper-xxl.exe"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"MZ_FAKE_BINARY")
+
+        class _Proc:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return _Proc()
+
+    monkeypatch.setattr(deps.subprocess, "run", fake_run)
+    placed = deps._extract_7z(archive, dest)
+    assert invoked == [["/mock/7z", "x", "-y", f"-o{dest}", str(archive)]]
+    assert (dest / "Faster-Whisper-XXL" / "faster-whisper-xxl.exe") in placed
+
+
+def test_extract_7z_falls_back_to_bsdtar_when_7z_missing(tmp_path, monkeypatch):
+    archive = tmp_path / "pkg.7z"
+    archive.write_bytes(deps._SEVENZIP_MAGIC + b"dummy")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    invoked = []
+
+    monkeypatch.setattr(deps, "_find_7z_executable", lambda: None)
+    monkeypatch.setattr(deps, "_find_bsdtar_executable", lambda: "/mock/bsdtar")
+
+    def fake_run(cmd, **kwargs):
+        invoked.append(cmd)
+        out_file = dest / "tool.exe"
+        out_file.write_bytes(b"MZ_OK")
+
+        class _Proc:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return _Proc()
+
+    monkeypatch.setattr(deps.subprocess, "run", fake_run)
+    placed = deps._extract_7z(archive, dest)
+    assert invoked == [["/mock/bsdtar", "-xf", str(archive), "-C", str(dest)]]
+    assert dest / "tool.exe" in placed
+
+
+def test_extract_7z_falls_back_to_py7zr_and_translates_bcj2_error(tmp_path, monkeypatch):
+    import py7zr
+
+    payload = tmp_path / "hello.txt"
+    payload.write_text("hi", encoding="utf-8")
+    real_7z = tmp_path / "real.7z"
+    with py7zr.SevenZipFile(real_7z, "w") as sz:
+        sz.write(payload, "dir/hello.txt")
+
+    monkeypatch.setattr(deps, "_find_7z_executable", lambda: None)
+    monkeypatch.setattr(deps, "_find_bsdtar_executable", lambda: None)
+
+    out = tmp_path / "py7zr_out"
+    out.mkdir()
+    placed = deps._extract_7z(real_7z, out)
+    assert (out / "dir" / "hello.txt").read_text(encoding="utf-8") == "hi"
+    assert out / "dir" / "hello.txt" in placed
+
+    # Simulate BCJ2 failure in py7zr (which leaves a 0-byte stub before raising)
+    class _FakeSevenZipFile:
+        def __init__(self, _path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def getnames(self):
+            return ["Faster-Whisper-XXL/faster-whisper-xxl.exe"]
+
+        def extractall(self, target):
+            stub = Path(target) / "Faster-Whisper-XXL" / "faster-whisper-xxl.exe"
+            stub.parent.mkdir(parents=True, exist_ok=True)
+            stub.write_bytes(b"")
+            raise py7zr.exceptions.UnsupportedCompressionMethodError(
+                b"\x03\x03\x01\x1b", "BCJ2 filter is not supported by py7zr"
+            )
+
+    monkeypatch.setattr(py7zr, "SevenZipFile", _FakeSevenZipFile)
+    fail_dir = tmp_path / "bcj2_out"
+    fail_dir.mkdir()
+    with pytest.raises(RuntimeError, match="BCJ2") as exc_info:
+        deps._extract_7z(real_7z, fail_dir)
+    assert "7-Zip" in str(exc_info.value)
+    assert list(fail_dir.iterdir()) == []  # 残留 0 字节文件必须清理干净
+
+
+def test_install_tree_archive_uses_atomic_staging_and_updates_path(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setattr(deps, "CACHE_PATH", cache_dir)
+    asset = deps.DependencyAsset(
+        asset="Faster-Whisper-XXL_r245.2_windows.7z",
+        executables=(r"Faster-Whisper-XXL\faster-whisper-xxl.exe",),
+        archive=True,
+        extract="tree",
+        urls_override=("https://example.invalid/fw.7z",),
+    )
+
+    def fake_download(urls, dest, **kwargs):
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Path(dest).write_bytes(deps._SEVENZIP_MAGIC + b"payload")
+        return Path(dest)
+
+    monkeypatch.setattr(deps, "download_file", fake_download)
+
+    # 1) Extraction failure leaves bin_dir untouched and preserves cached archive
+    def failing_extract(_archive, staging):
+        stub = staging / "Faster-Whisper-XXL" / "faster-whisper-xxl.exe"
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_bytes(b"")
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(deps, "_extract_tree", failing_extract)
+    with pytest.raises(RuntimeError, match="boom"):
+        deps.install_asset(asset, "GPU 版", bin_dir=bin_dir)
+    assert not (bin_dir / "Faster-Whisper-XXL").exists()
+    assert list(bin_dir.glob(".extract-*")) == []
+    assert (cache_dir / "deps" / asset.asset).exists()
+
+    # 2) Pre-existing broken 0-byte leftover is cleanly replaced on success + PATH updated
+    leftover = bin_dir / "Faster-Whisper-XXL" / "faster-whisper-xxl.exe"
+    leftover.parent.mkdir(parents=True, exist_ok=True)
+    leftover.write_bytes(b"")
+
+    def good_extract(_archive, staging):
+        exe = staging / "Faster-Whisper-XXL" / "faster-whisper-xxl.exe"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b"MZ_VALID_EXE")
+        (staging / "Faster-Whisper-XXL" / "_xxl_data").mkdir()
+        (staging / "Faster-Whisper-XXL" / "_xxl_data" / "lib.dll").write_bytes(b"DLL")
+        return [exe]
+
+    monkeypatch.setattr(deps, "_extract_tree", good_extract)
+    old_path = os.environ.get("PATH", "")
+    monkeypatch.setenv("PATH", old_path)
+    main = deps.install_asset(asset, "GPU 版", bin_dir=bin_dir)
+    assert main == bin_dir / "Faster-Whisper-XXL" / "faster-whisper-xxl.exe"
+    assert main.read_bytes() == b"MZ_VALID_EXE"
+    assert (bin_dir / "Faster-Whisper-XXL" / "_xxl_data" / "lib.dll").is_file()
+    assert not (cache_dir / "deps" / asset.asset).exists()
+    assert str(main.parent) in os.environ["PATH"].split(os.pathsep)
+
 
 def test_install_unsupported_platform_raises(tmp_path, monkeypatch):
     spec = deps.dependency_for("voxgate")

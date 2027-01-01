@@ -90,7 +90,9 @@ def get_font(size: int, font_name: str = "") -> FontType:
         except (OSError, IOError):
             logger.warning(f"Cannot load font '{font_name}', using fallback")
 
-    fallback_fonts = [f["name"] for f in get_builtin_fonts()]
+    # 内置字体必须按文件路径加载：未安装到系统的内置字体在 Linux/macOS 上按家族名
+    # 传给 ImageFont.truetype() 会全部失败，最终退回无中文的 10px 默认位图字体。
+    fallback_fonts = [f["path"] for f in get_builtin_fonts()]
     fallback_fonts.extend(
         [
             "PingFang SC",

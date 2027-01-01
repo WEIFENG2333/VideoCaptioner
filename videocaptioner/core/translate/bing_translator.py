@@ -1,13 +1,13 @@
 """Bing（必应）免费翻译器。
 
-Bing 的免费翻译没有公开 API：早年的 `edge.microsoft.com/translate/auth` 取 token
-方式已被微软下线（返回 404）。当前可用做法是抓取 `bing.com/translator` 页面里的会话凭证
-（IG / IID / 防滥用的 key+token），再以表单 POST 到 `bing.com/ttranslatev3`。凭证有过期
-时间，过期或被拒时自动重新抓取。
+Bing 的免费翻译没有公开 API：早年的 ``edge.microsoft.com/translate/auth`` 取 token
+方式已被微软下线（返回 404）。当前可用做法是通过浏览器 TLS 指纹（``curl_cffi``）抓取
+``bing.com/translator`` 页面里的会话凭证（IG / IID / 防滥用的 key+token），再跟随实际
+跳转域名以表单 POST 到 ``/ttranslatev3``（携带递增 ``IID`` 序号与
+``tryFetchingGenderDebiasedTranslations=true``）。凭证过期或被拒时自动刷新重试。
 
-站点按区域不同：国际区走 `www.bing.com`，中国大陆区 `www.bing.com` 会返回空响应、需走
-`cn.bing.com`。初始化时按候选站点各探一次，锁定第一个能返回有效结果的站点。该端点一次只翻
-一条文本，批量并发交给基类的 chunk 线程池，chunk 内逐条翻译并复用同一会话。
+站点按区域不同：国际区走 ``www.bing.com``，中国大陆区 ``www.bing.com`` 可能返回空响应、
+需回退 ``cn.bing.com``。初始化时按候选站点各探一次，锁定第一个能返回有效结果的站点。
 """
 
 import json
@@ -15,6 +15,7 @@ import re
 import threading
 import time
 from typing import Callable, List, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -35,22 +36,38 @@ _IG_RE = re.compile(r'IG:"([^"]+)"')
 _IID_RE = re.compile(r'data-iid="([^"]+)"')
 _ABUSE_RE = re.compile(r"params_AbusePreventionHelper\s*=\s*(\[.*?\]);", re.DOTALL)
 
+_ORIG_REQUESTS_SESSION = requests.Session
+
+
+def _create_http_session():
+    """优先用 curl_cffi 模拟 Chrome TLS 指纹（绕开微软对 Python requests 的 403 拦截）。"""
+    if requests.Session is not _ORIG_REQUESTS_SESSION:
+        return requests.Session()
+    try:
+        from curl_cffi import requests as cffi_requests
+
+        return cffi_requests.Session(impersonate="chrome131")
+    except Exception:
+        return requests.Session()
+
 
 class _BingSession:
     """某个 Bing 站点的免费翻译会话（抓取并缓存凭证，过期自动刷新，线程安全）。"""
 
-    def __init__(self, session: requests.Session, timeout: int, host: str):
+    def __init__(self, session, timeout: int, host: str):
         self.session = session
         self.timeout = timeout
         self.host = host
         self.page = f"https://{host}/translator"
-        self.api = f"https://{host}/ttranslatev3?isVertical=1"
+        self.api_base = f"https://{host}"
+        self.page_url = self.page
         self._lock = threading.Lock()
         self.ig = ""
         self.iid = ""
         self.key = ""
         self.token = ""
         self._expires_at = 0.0
+        self._req_count = 0
         self.refresh(force=True)
 
     def refresh(self, force: bool = False) -> None:
@@ -62,6 +79,13 @@ class _BingSession:
                 self.page, headers={"User-Agent": _USER_AGENT}, timeout=self.timeout
             )
             resp.raise_for_status()
+            # 跟随重定向后的真实域（如 cn.bing.com -> www.bing.com），保证 Origin/Referer/Cookie 一致
+            final_url = str(getattr(resp, "url", "") or "")
+            if final_url.startswith(("http://", "https://")):
+                parts = urlsplit(final_url)
+                if parts.scheme and parts.netloc:
+                    self.api_base = f"{parts.scheme}://{parts.netloc}"
+                    self.page_url = final_url
             html = resp.text
             ig, iid, abuse = (
                 _IG_RE.search(html),
@@ -76,22 +100,41 @@ class _BingSession:
             self.ig, self.iid = ig.group(1), iid.group(1)
             self.key, self.token = str(key), str(token)
             self._expires_at = time.time() + int(expiry_ms) / 1000.0
+            self._req_count = 0
 
     def translate_once(self, text: str, target_lang: str) -> Optional[str]:
-        """翻译单条文本；被风控/凭证失效时返回 None（响应为空或非 list）。"""
-        url = f"{self.api}&IG={self.ig}&IID={self.iid}"
+        """翻译单条文本；被风控/凭证失效时返回 None（触发上层刷新重试）。"""
+        with self._lock:
+            self._req_count += 1
+            seq = self._req_count
+            ig = self.ig
+            iid = self.iid
+            key = self.key
+            token = self.token
+            api_base = self.api_base
+            page_url = self.page_url
+
+        url = f"{api_base}/ttranslatev3?isVertical=1&IG={ig}&IID={iid}.{seq}"
         resp = self.session.post(
             url,
             data={
                 "fromLang": "auto-detect",
                 "to": target_lang,
                 "text": text[:_MAX_TEXT_LEN],
-                "token": self.token,
-                "key": self.key,
+                "tryFetchingGenderDebiasedTranslations": "true",
+                "token": token,
+                "key": key,
             },
-            headers={"User-Agent": _USER_AGENT, "Referer": self.page},
+            headers={
+                "User-Agent": _USER_AGENT,
+                "Referer": page_url,
+                "Origin": api_base,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
             timeout=self.timeout,
         )
+        if getattr(resp, "status_code", 200) in (401, 403):
+            return None
         resp.raise_for_status()
         if not resp.text.strip():
             return None
@@ -109,7 +152,7 @@ class _BingSession:
                 return out
             if attempt == 0:
                 self.refresh(force=True)
-        raise RuntimeError("Bing 返回空响应（可能被风控或凭证失效）")
+        raise RuntimeError("Bing 返回空响应或拒绝访问（可能被风控或凭证失效）")
 
     def _ensure_fresh(self) -> None:
         if time.time() >= self._expires_at - 5:
@@ -133,7 +176,7 @@ class BingTranslator(BaseTranslator):
             update_callback=update_callback,
         )
         self.timeout = 20
-        self.session = requests.Session()
+        self.session = _create_http_session()
         self._init_session()
 
     def _init_session(self) -> None:
@@ -147,7 +190,7 @@ class BingTranslator(BaseTranslator):
                     self._bing = candidate
                     logger.debug(f"Bing translator using host: {host}")
                     return
-                last_error = f"{host} 返回空响应"
+                last_error = f"{host} 返回空响应或被拒"
             except Exception as e:
                 last_error = f"{host}: {e}"
                 logger.debug(f"Bing host {host} unavailable: {e}")

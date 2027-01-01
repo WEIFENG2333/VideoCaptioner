@@ -97,7 +97,10 @@ def make_engine(config: HardsubConfig, det_limit_side_len: int = 960) -> OcrEngi
     from videocaptioner.core.ocr.rapid import create_rapidocr
 
     return create_rapidocr(
-        lang=config.lang, ocr_version=config.ocr_version, model_type=config.model_type,
+        lang=config.lang,
+        ocr_version=config.ocr_version,
+        model_type=config.model_type,
+        threads=config.threads,
         det_limit_side_len=det_limit_side_len,
     )
 

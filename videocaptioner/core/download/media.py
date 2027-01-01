@@ -87,15 +87,50 @@ class MediaDownloader:
         """执行下载（或 probe），返回 (视频路径, 字幕路径或 None)。
 
         匿名/cookies.txt 失败且像登录态问题时，自动按浏览器登录态阶梯
-        重试；全部失败抛带可行动提示的 RuntimeError。
+        重试；B 站若仍被网页端 412 风控拦截，自动退回公开 JSON API +
+        备用 CDN 直链下载；全部失败抛带可行动提示的 RuntimeError。
         """
-        result, _used_browser = net.run_with_browser_cookie_fallback(
-            self.url,
-            self._download_any,
-            on_attempt=lambda title: self._on_progress(0, f"读取 {title} 登录态重试"),
-            cancel_check=self._cancel_check,
-        )
-        return result
+        try:
+            result, _used_browser = net.run_with_browser_cookie_fallback(
+                self.url,
+                self._download_any,
+                on_attempt=lambda title: self._on_progress(0, f"读取 {title} 登录态重试"),
+                cancel_check=self._cancel_check,
+            )
+            return result
+        except Exception as exc:
+            self._cancel_check()
+            if net.is_bilibili_url(self.url) and self._is_bilibili_412(exc):
+                logger.warning("B 站网页端被 412 拦截，回退公开 JSON API 直链下载")
+                try:
+                    from videocaptioner.core.download.bilibili import download_bilibili_via_api
+
+                    return download_bilibili_via_api(
+                        self.url,
+                        self.target_dir,
+                        probe_only=self.probe_only,
+                        max_height=self.max_height,
+                        on_progress=self._on_progress,
+                        on_stats=self._on_stats,
+                        on_media=self._on_media,
+                        on_probed=self._on_probed,
+                        cancel_check=self._cancel_check,
+                    )
+                except Exception as api_exc:
+                    self._cancel_check()
+                    logger.warning("B 站 JSON API 回退也失败: %s", api_exc)
+            raise
+
+    @staticmethod
+    def _is_bilibili_412(exc: BaseException) -> bool:
+        """判断异常链里是否包含 B 站 412 风控错误（兼容包装后的友好提示）。"""
+        cur: Optional[BaseException] = exc
+        while cur is not None:
+            msg = str(cur).lower()
+            if "412" in msg or "风控" in msg:
+                return True
+            cur = cur.__cause__
+        return False
 
     # ----- 站点专属回退 -----
 
@@ -104,6 +139,7 @@ class MediaDownloader:
     ) -> tuple[Optional[str], Optional[str]]:
         """一次完整下载尝试，内含站点专属回退：
 
+        - 字幕下载触发 429 限流：跳过字幕重试下载视频本身，不因附属字幕失败阻断主流程
         - TED 403：改用 HLS 流
         - YouTube 403：DASH 流被节流（PO token 限制），改用 android
           播放端重试（清晰度可能降低，但能稳定下完）
@@ -113,6 +149,13 @@ class MediaDownloader:
         except Exception as exc:
             self._cancel_check()
             message = str(exc)
+            if "unable to download video subtitles" in message.lower():
+                logger.warning("站点字幕下载失败，跳过字幕仅下载视频: %s", exc)
+                return self._download(
+                    self._preferred_format(),
+                    cookies_browser,
+                    include_subtitles=False,
+                )
             if "ted.com" in self.url and "HTTP Error 403" in message:
                 logger.warning("TED mp4 直链失败，改用 HLS 流重试: %s", exc)
                 return self._download(_HLS_FORMAT, cookies_browser)
@@ -164,12 +207,13 @@ class MediaDownloader:
         video_format: str,
         cookies_browser: Optional[str] = None,
         player_client: Optional[tuple[str, ...]] = None,
+        include_subtitles: bool = True,
     ) -> tuple[Optional[str], Optional[str]]:
         logger.info("开始下载: %s", self.url)
         options = {
-            # 字幕沿用默认模板：yt-dlp 自动产出 {标题}.{语言}.{ext} sidecar
+            # 控制标题长度在 120 字符内，防止 Windows 260 字符 MAX_PATH 触发截断导致找不到文件
             "outtmpl": {
-                "default": "%(title).200s.%(ext)s",
+                "default": "%(title).120s.%(ext)s",
             },
             "format": video_format,
             "progress_hooks": [self._progress_hook],
@@ -177,8 +221,8 @@ class MediaDownloader:
             "quiet": True,
             "no_warnings": True,
             "noprogress": True,
-            "writesubtitles": True,
-            "writeautomaticsub": True,
+            "writesubtitles": include_subtitles,
+            "writeautomaticsub": include_subtitles,
             # 多分 P / 合集链接只取当前一集，避免一次拖下整个列表
             "noplaylist": True,
             # 解析阶段不至于无限挂起（站点不可达时尽快报错）
@@ -231,7 +275,15 @@ class MediaDownloader:
             ydl.process_info(info)
             self._cancel_check()
 
-            video_path = Path(ydl.prepare_filename(info))
+            # 优先取 yt-dlp 实际合并/落盘后的 requested_downloads[].filepath，
+            # 避免 prepare_filename 在格式合并或超长截断后指向不存在的旧后缀路径。
+            actual_path: Optional[Path] = None
+            for item in info.get("requested_downloads") or []:
+                fp = item.get("filepath") or item.get("_filename")
+                if fp and Path(fp).is_file():
+                    actual_path = Path(fp)
+                    break
+            video_path = actual_path or Path(ydl.prepare_filename(info))
             subtitle_path = resolve_downloaded_subtitle(info, video_path, language, proxy)
             logger.info("下载完成: %s (字幕: %s)", video_path, subtitle_path)
             return (

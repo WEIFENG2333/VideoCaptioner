@@ -1,4 +1,13 @@
-"""Google 翻译器"""
+"""Google 翻译器。
+
+优先使用 ``curl_cffi``（Chrome TLS 指纹）访问 JSON 端点，按序回退：
+1. ``translate.googleapis.com/translate_a/single``（``client=gtx``）
+2. ``clients5.google.com/translate_a/t``（``client=dict-chrome-ex``）
+3. ``translate.google.com/m``（移动端 HTML 兜底）
+
+纯 Python ``requests`` 的 TLS 指纹在部分出口 IP 会直接收到 Google 429 Sorry 拦截页，
+切换为浏览器 TLS 指纹 + 多 JSON 端点可显著提升免费翻译可用率。
+"""
 
 import html
 import re
@@ -10,6 +19,19 @@ from videocaptioner.core.entities import SubtitleProcessData
 from videocaptioner.core.translate.base import BaseTranslator, logger
 from videocaptioner.core.translate.types import TargetLanguage, get_language_code
 from videocaptioner.core.utils.cache import generate_cache_key
+
+_ORIG_REQUESTS_SESSION = requests.Session
+
+
+def _create_http_session():
+    if requests.Session is not _ORIG_REQUESTS_SESSION:
+        return requests.Session()
+    try:
+        from curl_cffi import requests as cffi_requests
+
+        return cffi_requests.Session(impersonate="chrome131")
+    except Exception:
+        return requests.Session()
 
 
 class GoogleTranslator(BaseTranslator):
@@ -30,8 +52,9 @@ class GoogleTranslator(BaseTranslator):
             update_callback=update_callback,
         )
         self.timeout = timeout
-        self.session = requests.Session()
+        self.session = _create_http_session()
         self.api_endpoint = "https://translate.googleapis.com/translate_a/single"
+        self.clients5_endpoint = "https://clients5.google.com/translate_a/t"
         self.endpoint = "https://translate.google.com/m"
         self.headers = {
             "User-Agent": (
@@ -64,6 +87,31 @@ class GoogleTranslator(BaseTranslator):
                 return translated
         return None
 
+    def _translate_via_clients5(self, text: str, target_lang: str) -> Optional[str]:
+        """备用 JSON 接口：clients5.google.com/translate_a/t。"""
+        response = self.session.get(
+            self.clients5_endpoint,
+            params={
+                "client": "dict-chrome-ex",
+                "sl": "auto",
+                "tl": target_lang,
+                "q": text,
+            },
+            headers=self.headers,
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, list) and payload:
+            first = payload[0]
+            if isinstance(first, list) and first and isinstance(first[0], str):
+                translated = first[0].strip()
+                if translated:
+                    return translated
+            if isinstance(first, str) and first.strip():
+                return first.strip()
+        return None
+
     def _translate_via_mobile(self, text: str, target_lang: str) -> Optional[str]:
         response = self.session.get(
             self.endpoint,
@@ -91,25 +139,27 @@ class GoogleTranslator(BaseTranslator):
             text = data.original_text[:5000]  # google translate max length
             if not text.strip():
                 continue
-            try:
-                translated = self._translate_via_gtx(text, target_lang)
-                if translated:
-                    data.translated_text = translated
-                    continue
-            except Exception as gtx_err:
-                self.last_error = str(gtx_err)
-                logger.debug(f"Google gtx endpoint failed {data.index}, falling back to /m: {gtx_err}")
-
-            try:
-                translated = self._translate_via_mobile(text, target_lang)
-                if translated:
-                    data.translated_text = translated
-                else:
+            translated: Optional[str] = None
+            for label, fn in (
+                ("gtx", self._translate_via_gtx),
+                ("clients5", self._translate_via_clients5),
+                ("mobile", self._translate_via_mobile),
+            ):
+                try:
+                    translated = fn(text, target_lang)
+                    if translated:
+                        break
+                except Exception as err:
+                    self.last_error = str(err)
+                    logger.debug(
+                        "Google %s endpoint failed for #%s: %s", label, data.index, err
+                    )
+            if translated:
+                data.translated_text = translated
+            else:
+                if not self.last_error:
                     self.last_error = "无法从 Google 响应中提取翻译结果"
-                    logger.warning(f"Cannot extract translation from Google response: {data.index}")
-            except Exception as e:
-                self.last_error = str(e)
-                logger.error(f"Google translation failed {data.index}: {str(e)}")
+                logger.warning("Google translation failed #%s: %s", data.index, self.last_error)
 
         return subtitle_chunk
 

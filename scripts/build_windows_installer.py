@@ -44,14 +44,18 @@ def build_installer() -> Path:
     version = _version()
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     out_base = f"VideoCaptioner-{version}-windows-x64-setup"
+    iscc = _find_iscc()
     cmd = [
-        _find_iscc(),
+        iscc,
         f"/DAppVersion={version}",
         f"/DSourceDir={source}",
         f"/DOutputDir={ARTIFACT_DIR}",
         f"/DOutputBase={out_base}",
-        str(ISS),
     ]
+    chinese_isl = Path(iscc).resolve().parent / "Languages" / "ChineseSimplified.isl"
+    if chinese_isl.is_file():
+        cmd.append("/DHasChinese")
+    cmd.append(str(ISS))
     print("+ " + " ".join(cmd))
     subprocess.run(cmd, check=True)
     out = ARTIFACT_DIR / f"{out_base}.exe"

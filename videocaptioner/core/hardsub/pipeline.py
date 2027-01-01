@@ -112,12 +112,17 @@ def extract_hardsub(
     ocr_calls = 0
     last_emit_pct = -1
 
-    def finalize() -> None:
-        """定稿在途字幕：end 取「最后一次出现的帧」+ 一个采样间隔（否则系统性偏早半个间隔）。"""
+    def finalize(next_start: Optional[float] = None) -> None:
+        """定稿在途字幕：end 取「最后一次出现的帧」+ 一个采样间隔（否则系统性偏早半个间隔）；
+        硬切到下一条时上限对齐到下一条起点，避免因实际帧步长与 sample_interval 舍入差产生几毫秒重叠。
+        """
         nonlocal active
         if active is None:
             return
-        active.end += config.sample_interval
+        end = active.end + config.sample_interval
+        if next_start is not None:
+            end = min(end, next_start)
+        active.end = end
         if active.lines and (active.end - active.start) >= config.min_duration:
             cues.append(active)
             if on_cue is not None:
@@ -186,7 +191,7 @@ def extract_hardsub(
             active.consider(cand_lines, score)
             active.stable_ocr = False  # 内容仍在变（淡入），稳定后再补一次干净 OCR
         else:
-            finalize()
+            finalize(next_start=t)
             active = HardsubCue(start=t, end=t, lines=cand_lines, score=score)
 
         pct = int(t / duration * 100) if duration > 0 else 0

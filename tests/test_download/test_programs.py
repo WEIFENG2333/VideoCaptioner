@@ -26,6 +26,30 @@ def test_detect_program_missing(tmp_path: Path, monkeypatch):
     assert status.name is None
 
 
+def test_detect_program_ignores_zero_byte_corrupted_stub(tmp_path: Path, monkeypatch):
+    """失败解压残留的 0 字节 .exe 不应被误判为「已就绪」。"""
+    stub = tmp_path / "faster-whisper-xxl.exe"
+    stub.write_bytes(b"")
+    monkeypatch.setattr("shutil.which", lambda name: str(stub) if name == "faster-whisper-xxl" else None)
+    status = detect_program(KIND_FASTER_WHISPER, extra_dirs=(tmp_path,))
+    assert not status.installed
+
+
+def test_detect_program_tolerates_permission_error_from_av_lock(tmp_path: Path, monkeypatch):
+    """Windows 杀软锁定文件抛出 PermissionError [WinError 5] 时应安全降级，绝不崩启动。"""
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    orig_is_file = Path.is_file
+
+    def locked_is_file(self):
+        if self.name == "faster-whisper-xxl.exe":
+            raise PermissionError(13, "Access is denied", str(self))
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", locked_is_file)
+    status = detect_program(KIND_FASTER_WHISPER, extra_dirs=(tmp_path,))
+    assert not status.installed
+
+
 def test_detect_program_prefers_path(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(
         "shutil.which", lambda name: "/usr/bin/whisper-cli" if name == "whisper-cli" else None

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PROJECT VERSION\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-12-29 22:46+0800\n"
+"POT-Creation-Date: 2027-01-01 08:25-0800\n"
 "PO-Revision-Date: 2026-06-21 23:08+0800\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -3683,7 +3683,9 @@ msgid "settings.translate.split"
 msgstr "Subtitle Sentence Splitting"
 
 msgid "settings.translate.split.desc"
-msgstr "Re-split long subtitles by length and semantics."
+msgstr ""
+"Re-split long subtitles by length and semantics (uses rule-based "
+"splitting when no LLM is configured)."
 
 msgid "settings.translate.target_language"
 msgstr "Target Language"
@@ -4266,9 +4268,6 @@ msgstr "Style"
 msgid "synth.opt.subtitle_mode"
 msgstr "Subtitle Mode"
 
-msgid "synth.opt.subtitle_style"
-msgstr "Subtitle Style"
-
 msgid "synth.opt.text_track"
 msgstr "Text Track"
 
@@ -4693,9 +4692,6 @@ msgstr "Not started"
 
 msgid "transcribe.status.running"
 msgstr "Transcribing"
-
-msgid "transcribe.status.unreachable"
-msgstr "Not connected"
 
 msgid "transcribe.text_preview.done"
 msgstr "Transcription complete"
