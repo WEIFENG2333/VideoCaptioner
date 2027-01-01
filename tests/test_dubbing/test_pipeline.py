@@ -230,3 +230,59 @@ def test_dubbing_pipeline_edge_forces_fixed_workers(tmp_path, monkeypatch):
 
     # 7 段、配置 20 并发，但 Edge 固定 5 → min(5, 7) == 5
     assert seen_workers == [5]
+
+
+def test_concurrent_duplicate_lines_do_not_race_cache_file(
+    tmp_path, monkeypatch, isolated_tts_cache
+):
+    """回归 #1238：多条完全相同的字幕并发配音时按 hash 串行且原子写缓存，不触发 WinError 32。"""
+    lines = "".join(
+        f"{i}\n00:00:0{i - 1},000 --> 00:00:0{i},000\nOK\n\n" for i in range(1, 7)
+    )
+    srt = tmp_path / "dup.srt"
+    srt.write_text(lines, encoding="utf-8")
+    FakeSynthesizer.calls = []
+    monkeypatch.setattr(
+        "videocaptioner.core.dubbing.pipeline.create_speech_synthesizer",
+        lambda _config: FakeSynthesizer(),
+    )
+    config = DubbingConfig(
+        provider="gemini",
+        api_key="test",
+        base_url="",
+        model="m",
+        voice="Kore",
+        tts_workers=4,
+        use_cache=True,
+    )
+    result = DubbingPipeline(config).run(
+        str(srt), str(tmp_path / "dub.wav"), work_dir=str(tmp_path / "parts")
+    )
+    assert len(result.segments) == 6
+    # 6 条相同台词受 per-hash 锁保护：仅合成 1 次，其余 5 次命中缓存
+    assert len(FakeSynthesizer.calls) == 1
+
+
+def test_promote_to_cache_falls_back_when_target_locked(
+    tmp_path, monkeypatch, isolated_tts_cache
+):
+    """缓存目标在 Windows 上被杀软/他进程占用导致 os.replace 失败时，安全降级使用任务目录音频。"""
+    srt = tmp_path / "one.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
+    FakeSynthesizer.calls = []
+    monkeypatch.setattr(
+        "videocaptioner.core.dubbing.pipeline.create_speech_synthesizer",
+        lambda _config: FakeSynthesizer(),
+    )
+    monkeypatch.setattr(
+        "videocaptioner.core.dubbing.pipeline.os.replace",
+        lambda _src, _dst: (_ for _ in ()).throw(PermissionError(13, "locked")),
+    )
+    config = DubbingConfig(
+        provider="gemini", api_key="test", base_url="", model="m", voice="Kore", use_cache=True
+    )
+    result = DubbingPipeline(config).run(
+        str(srt), str(tmp_path / "dub.wav"), work_dir=str(tmp_path / "parts")
+    )
+    assert (tmp_path / "dub.wav").exists()
+    assert len(result.segments) == 1

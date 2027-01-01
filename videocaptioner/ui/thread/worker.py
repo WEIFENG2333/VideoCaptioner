@@ -17,6 +17,11 @@ from __future__ import annotations
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from videocaptioner.core.utils.logger import setup_logger
+from videocaptioner.core.utils.subprocess_helper import (
+    ProcessTracker,
+    SubprocessCancelled,
+    track_subprocesses,
+)
 
 logger = setup_logger("ui_worker_thread")
 
@@ -34,6 +39,7 @@ class WorkerThread(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._cancel_requested = False
+        self._proc_tracker = ProcessTracker()
 
     # ----- 子类接口 -----
 
@@ -63,6 +69,10 @@ class WorkerThread(QThread):
             return
         self._cancel_requested = True
         try:
+            self._proc_tracker.terminate_all()
+        except Exception:
+            logger.exception("终止任务子进程树失败")
+        try:
             self._on_cancel()
         except Exception:
             logger.exception("取消钩子执行失败")
@@ -80,10 +90,16 @@ class WorkerThread(QThread):
     # ----- 运行包装 -----
 
     def run(self):
+        self._cancel_requested = False
+        self._proc_tracker.reset()
         try:
-            self._work()
-        except WorkerCancelled:
+            with track_subprocesses(self._proc_tracker):
+                self._work()
+        except (WorkerCancelled, SubprocessCancelled):
             logger.info("%s 已取消", type(self).__name__)
         except Exception as exc:
+            if self._cancel_requested or self._proc_tracker.is_cancelled():
+                logger.info("%s 已取消（中止期间异常已忽略: %s）", type(self).__name__, exc)
+                return
             logger.exception("%s 失败: %s", type(self).__name__, exc)
             self.error.emit(str(exc))

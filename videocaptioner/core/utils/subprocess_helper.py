@@ -1,13 +1,171 @@
-"""子进程输出流处理工具模块"""
+"""子进程输出流处理与生命周期追踪工具模块。
+
+核心能力：
+- ``StreamReader``：异步读取 stdout/stderr，避免管道满缓冲死锁。
+- ``ProcessTracker`` / ``track_subprocesses`` / ``managed_popen``：
+  按任务作用域追踪活跃子进程，取消任务时立即递归终止整棵进程树（含 Windows
+  下 ``faster-whisper-xxl.exe`` / ``ffmpeg.exe`` 孙进程），避免超时触发
+  ``QThread.terminate()`` 留下僵尸进程耗尽页面文件或占用临时文件（WinError 32）。
+"""
+
+from __future__ import annotations
 
 import queue
 import subprocess
 import threading
-from typing import Callable, Optional, Tuple
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional, Tuple
+
+try:
+    import psutil
+except ImportError:
+    psutil = None  # type: ignore[assignment]
 
 from ..utils.logger import setup_logger
 
 logger = setup_logger("subprocess_helper")
+
+
+class SubprocessCancelled(RuntimeError):
+    """当前任务作用域已被取消，拒绝继续启动或执行子进程。"""
+
+
+def terminate_process_tree(proc: subprocess.Popen, timeout: float = 2.0) -> None:
+    """递归终止子进程及其全部后代进程（Windows/POSIX 通用，不抛异常）。"""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except OSError:
+        return
+
+    if psutil is not None:
+        try:
+            parent = psutil.Process(proc.pid)
+            children = parent.children(recursive=True)
+            for child in children:
+                try:
+                    child.terminate()
+                except psutil.Error:
+                    pass
+            try:
+                parent.terminate()
+            except psutil.Error:
+                pass
+            _gone, alive = psutil.wait_procs([*children, parent], timeout=timeout)
+            for p in alive:
+                try:
+                    p.kill()
+                except psutil.Error:
+                    pass
+            if alive:
+                psutil.wait_procs(alive, timeout=1.0)
+            try:
+                proc.wait(timeout=0.5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            return
+        except psutil.NoSuchProcess:
+            return
+        except Exception as exc:
+            logger.debug("psutil 终止进程树失败，回退原生 kill: %s", exc)
+
+    try:
+        proc.terminate()
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    except OSError:
+        pass
+
+
+class ProcessTracker:
+    """线程安全的活跃子进程注册表，用于将取消信号即时传导到所有运行中的子进程。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._processes: set[subprocess.Popen] = set()
+        self._cancelled = threading.Event()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._cancelled.clear()
+            self._processes.clear()
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
+    def register(self, proc: subprocess.Popen) -> None:
+        should_kill = False
+        with self._lock:
+            if self._cancelled.is_set():
+                should_kill = True
+            else:
+                self._processes.add(proc)
+        if should_kill:
+            terminate_process_tree(proc)
+            raise SubprocessCancelled("任务已取消")
+
+    def unregister(self, proc: subprocess.Popen) -> None:
+        with self._lock:
+            self._processes.discard(proc)
+
+    def terminate_all(self) -> None:
+        self._cancelled.set()
+        with self._lock:
+            active = list(self._processes)
+            self._processes.clear()
+        for proc in active:
+            terminate_process_tree(proc)
+
+
+_tracker_local = threading.local()
+
+
+def current_process_tracker() -> Optional[ProcessTracker]:
+    """返回当前线程绑定的 ProcessTracker（未绑定时返回 None）。"""
+    return getattr(_tracker_local, "tracker", None)
+
+
+@contextmanager
+def track_subprocesses(tracker: Optional[ProcessTracker]) -> Iterator[Optional[ProcessTracker]]:
+    """把指定 ProcessTracker 绑定到当前线程作用域，支持嵌套与线程池传递。"""
+    prev = getattr(_tracker_local, "tracker", None)
+    _tracker_local.tracker = tracker
+    try:
+        yield tracker
+    finally:
+        _tracker_local.tracker = prev
+
+
+@contextmanager
+def managed_popen(cmd, **kwargs) -> Iterator[subprocess.Popen]:
+    """受当前 ProcessTracker 托管的 subprocess.Popen 上下文管理器。
+
+    - 若当前任务已取消，直接抛 ``SubprocessCancelled``，不再拉起新进程；
+    - 进程退出或发生异常/取消时自动反注册，并确保进程树被彻底清理。
+    """
+    tracker = current_process_tracker()
+    if tracker is not None and tracker.is_cancelled():
+        raise SubprocessCancelled("任务已取消")
+    proc = subprocess.Popen(cmd, **kwargs)
+    if tracker is not None:
+        tracker.register(proc)
+    try:
+        yield proc
+    except BaseException:
+        terminate_process_tree(proc)
+        raise
+    finally:
+        if tracker is not None:
+            tracker.unregister(proc)
+        if proc.poll() is None:
+            terminate_process_tree(proc)
 
 
 class StreamReader:
@@ -55,7 +213,10 @@ class StreamReader:
         except Exception as e:
             logger.debug(f"Reading {stream_name} ended: {e}")
         finally:
-            stream.close()
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     def get_output(self, timeout: float = 0.1) -> Optional[Tuple[str, str]]:
         """
@@ -93,35 +254,7 @@ def run_process_with_stream_reader(
     stderr_handler: Optional[Callable[[str], None]] = None,
     **popen_kwargs,
 ) -> subprocess.Popen:
-    """
-    运行子进程并使用StreamReader处理输出
-
-    Args:
-        cmd: Command列表
-        stdout_handler: stdout行处理函数
-        stderr_handler: stderr行处理函数
-        **popen_kwargs: 传递给subprocess.Popen的额外参数
-
-    Returns:
-        子进程对象
-
-    Example:
-        ```python
-        def handle_stdout(line):
-            print(f"[stdout] {line.strip()}")
-
-        def handle_stderr(line):
-            print(f"[stderr] {line.strip()}")
-
-        process = run_process_with_stream_reader(
-            ["ls", "-la"],
-            stdout_handler=handle_stdout,
-            stderr_handler=handle_stderr
-        )
-        process.wait()
-        ```
-    """
-    # 设置默认参数
+    """运行子进程并使用StreamReader处理输出。"""
     default_kwargs = {
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
@@ -132,19 +265,14 @@ def run_process_with_stream_reader(
     }
     default_kwargs.update(popen_kwargs)
 
-    # 启动进程
     process = subprocess.Popen(cmd, **default_kwargs)
 
-    # 创建流Reading器
     reader = StreamReader(process)
     reader.start_reading()
 
-    # 处理输出的线程
     def process_output():
         while True:
-            # 检查进程状态
             if process.poll() is not None:
-                # 进程已ended，Reading剩余输出
                 for stream_name, line in reader.get_remaining_output():
                     if stream_name == "stdout" and stdout_handler:
                         stdout_handler(line)
@@ -152,7 +280,6 @@ def run_process_with_stream_reader(
                         stderr_handler(line)
                 break
 
-            # Reading输出
             output = reader.get_output()
             if output:
                 stream_name, line = output
@@ -161,7 +288,6 @@ def run_process_with_stream_reader(
                 elif stream_name == "stderr" and stderr_handler:
                     stderr_handler(line)
 
-    # 如果提供了处理函数，启动处理线程
     if stdout_handler or stderr_handler:
         handler_thread = threading.Thread(target=process_output, daemon=True)
         handler_thread.start()

@@ -8,7 +8,51 @@ import pytest
 from tests.conftest import assert_translation_quality
 from videocaptioner.core.asr.asr_data import ASRData
 from videocaptioner.core.translate import SubtitleProcessData, TargetLanguage
+from videocaptioner.core.translate import google_translator as gt_module
 from videocaptioner.core.translate.google_translator import GoogleTranslator
+
+
+class TestGoogleTranslatorOffline:
+    """Offline tests for multi-endpoint fallback (gtx -> clients5 -> mobile)."""
+
+    def test_falls_back_to_clients5_when_gtx_fails(self, monkeypatch):
+        class _Resp:
+            def __init__(self, status=200, payload=None):
+                self.status_code = status
+                self._payload = payload
+                self.text = ""
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+            def json(self):
+                return self._payload
+
+        seen_urls = []
+
+        class _Sess:
+            def get(self, url, **kwargs):
+                seen_urls.append(url)
+                if "translate.googleapis.com" in url:
+                    return _Resp(429)
+                if "clients5.google.com" in url:
+                    return _Resp(200, [["你好世界", "en"]])
+                raise AssertionError(f"unexpected url: {url}")
+
+        monkeypatch.setattr(gt_module.requests, "Session", lambda: _Sess())
+        tr = GoogleTranslator(
+            thread_num=1,
+            batch_num=5,
+            target_language=TargetLanguage.SIMPLIFIED_CHINESE,
+            timeout=10,
+            update_callback=None,
+        )
+        out = tr._translate_chunk(
+            [SubtitleProcessData(index=1, original_text="Hello world", translated_text="")]
+        )
+        assert out[0].translated_text == "你好世界"
+        assert len(seen_urls) == 2
 
 
 @pytest.mark.integration

@@ -83,3 +83,40 @@ def test_translate_chunk_fills_translation(fake_session):
     chunk = [SubtitleProcessData(index=1, original_text="hello world", translated_text="")]
     out = tr._translate_chunk(chunk)
     assert out[0].translated_text == "你好世界"
+    # IID 带递增序号，且携带新版必需的 gender debiased 参数
+    assert any("IID=translator.5023.2" in u for u in fake_session.posted_hosts)
+
+
+def test_401_triggers_session_refresh_and_recovers(monkeypatch):
+    class _RefreshSession:
+        def __init__(self):
+            self.gets = 0
+            self.posts = 0
+
+        def get(self, url, **kwargs):
+            self.gets += 1
+            resp = _FakeResp(_PAGE_HTML)
+            resp.url = "https://www.bing.com/translator?mkt=zh-CN"
+            return resp
+
+        def post(self, url, data=None, **kwargs):
+            self.posts += 1
+            # 第 1 次初始化探活成功；第 2 次翻译模拟凭证失效 401；刷新后第 3 次成功
+            if self.posts == 2:
+                return _FakeResp('{"ShowCaptcha":false}', status=401)
+            assert data["tryFetchingGenderDebiasedTranslations"] == "true"
+            return _FakeResp(
+                json.dumps([{"translations": [{"text": "恢复成功", "to": "zh-Hans"}]}])
+            )
+
+    sess = _RefreshSession()
+    monkeypatch.setattr(bt.requests, "Session", lambda: sess)
+    tr = bt.BingTranslator(
+        thread_num=1,
+        batch_num=5,
+        target_language=TargetLanguage.SIMPLIFIED_CHINESE,
+        update_callback=None,
+    )
+    out = tr._translate_chunk([SubtitleProcessData(index=1, original_text="retry me", translated_text="")])
+    assert out[0].translated_text == "恢复成功"
+    assert sess.gets == 2

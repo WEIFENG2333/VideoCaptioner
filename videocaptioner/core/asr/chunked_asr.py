@@ -11,6 +11,7 @@ from typing import Callable, List, Optional, Tuple
 
 from ..utils.audio_io import load_audio
 from ..utils.logger import setup_logger
+from ..utils.subprocess_helper import current_process_tracker, track_subprocesses
 from .asr_data import ASRData
 from .base import BaseASR
 from .chunk_merger import ChunkMerger
@@ -176,6 +177,8 @@ class ChunkedASR:
         last_overall = 0
         progress_lock = threading.Lock()
 
+        parent_tracker = current_process_tracker()
+
         def transcribe_single_chunk(
             idx: int, chunk_bytes: bytes, offset_ms: int
         ) -> Tuple[int, ASRData]:
@@ -195,12 +198,10 @@ class ChunkedASR:
                         last_overall = overall
                         callback(overall, f"{idx+1}/{total_chunks}: {message}")
 
-            # 为当前 chunk 创建独立的 ASR 实例
-            # 使用 chunk_bytes 作为音频输入
-            chunk_asr = self.asr_class(chunk_bytes, **self.asr_kwargs)
-
-            # 调用 ASR 的 run() 方法转录
-            asr_data = chunk_asr.run(chunk_callback)
+            with track_subprocesses(parent_tracker):
+                # 为当前 chunk 创建独立的 ASR 实例
+                chunk_asr = self.asr_class(chunk_bytes, **self.asr_kwargs)
+                asr_data = chunk_asr.run(chunk_callback)
 
             logger.debug(
                 f"Chunk {idx+1}/{total_chunks} 转录完成，"

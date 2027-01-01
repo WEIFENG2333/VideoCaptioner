@@ -2261,6 +2261,9 @@ class SettingsDialog(MaskDialogBase):
         self._fade_mask(0.0, 1.0, 150)
 
     def done(self, code):  # noqa: N802
+        from videocaptioner.ui.common.infobar_guard import cleanup_infobar_managers
+
+        cleanup_infobar_managers(self)
         # 关闭同理：只淡出遮罩，不对大卡片做 opacity 动画（点遮罩空白处关闭也因此跟手）。
         self._fade_mask(1.0, 0.0, 110, on_finish=lambda: QDialog.done(self, code))
 
@@ -2295,9 +2298,10 @@ class SettingsDialog(MaskDialogBase):
         path = QPainterPath()
         path.addRoundedRect(QRectF(0, 0, w, h), self.CARD_RADIUS, self.CARD_RADIUS)
         self.widget.setMask(QRegion(path.toFillPolygon().toPolygon()))
-        # 关闭叉钉在右上角，始终压在最上层
-        self.closeButton.move(w - self.closeButton.width() - 14, 14)
-        self.closeButton.raise_()
+        # 关闭叉钉在右上角，始终压在最上层（构造期若尚未创建 closeButton 则跳过）
+        if hasattr(self, "closeButton"):
+            self.closeButton.move(w - self.closeButton.width() - 14, 14)
+            self.closeButton.raise_()
 
     def _sync_card_style(self) -> None:
         palette = app_palette()

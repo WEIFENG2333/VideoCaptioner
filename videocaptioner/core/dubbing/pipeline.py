@@ -10,6 +10,9 @@
 
 import hashlib
 import json
+import os
+import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Literal, Optional
@@ -20,6 +23,10 @@ from videocaptioner.core.speech import (
     SpeechProviderConfig,
     SynthesisRequest,
     create_speech_synthesizer,
+)
+from videocaptioner.core.utils.subprocess_helper import (
+    current_process_tracker,
+    track_subprocesses,
 )
 
 from .audio import change_tempo, create_timeline_audio, get_audio_duration_ms, mux_dubbed_audio
@@ -54,6 +61,17 @@ class DubbingPipeline:
             style_prompt=config.style_prompt,
         )
         self.synthesizer = create_speech_synthesizer(speech_config)
+        # 按内容 hash 细粒度加锁，避免同文本分段在线程池并发写/删同一缓存文件触发 WinError 32
+        self._cache_locks_guard = threading.Lock()
+        self._cache_locks: dict[str, threading.Lock] = {}
+
+    def _cache_lock(self, key: str) -> threading.Lock:
+        with self._cache_locks_guard:
+            lock = self._cache_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._cache_locks[key] = lock
+            return lock
 
     def run(
         self,
@@ -89,9 +107,15 @@ class DubbingPipeline:
         )
         workers = max(1, min(configured_workers, total))
         completed = 0
+        parent_tracker = current_process_tracker()
+
+        def _worker(seg: DubbingSegment) -> DubbingSegment:
+            with track_subprocesses(parent_tracker):
+                return self._process_segment(seg, work)
+
         with ThreadPoolExecutor(max_workers=workers) as executor:
             future_to_pos = {
-                executor.submit(self._process_segment, segment, work): pos
+                executor.submit(_worker, segment): pos
                 for pos, segment in enumerate(segments)
             }
             ordered: list[DubbingSegment | None] = [None] * total
@@ -210,26 +234,52 @@ class DubbingPipeline:
         return work / f"{segment.index:04d}_raw.{ext}"
 
     def _process_segment(self, segment: DubbingSegment, work: Path) -> DubbingSegment:
-        raw_path = self._raw_segment_path(segment, work)
-        reusable_raw = self.config.use_cache and self._valid_audio_path(raw_path)
-        if reusable_raw:
-            segment.synthesized_path = str(raw_path)
+        ext = self._provider_extension()
+        if self.config.use_cache:
+            seg_hash = self._segment_hash(segment)
+            cache_path = self._raw_segment_path(segment, work)
+            with self._cache_lock(seg_hash):
+                reusable_raw = self._valid_audio_path(cache_path)
+                if reusable_raw:
+                    dur_ms = get_audio_duration_ms(str(cache_path))
+                    if not self._needs_duration_retry(segment, dur_ms):
+                        segment.synthesized_path = str(cache_path)
+                        segment.synthesized_duration_ms = dur_ms
+                    else:
+                        reusable_raw = False
+                if not reusable_raw:
+                    temp_path = self._synthesize_with_duration_retry(segment, work, ext)
+                    segment.synthesized_path = self._promote_to_cache(Path(temp_path), cache_path)
+                    segment.synthesized_duration_ms = get_audio_duration_ms(segment.synthesized_path)
+        else:
+            segment.synthesized_path = self._synthesize_with_duration_retry(segment, work, ext)
             segment.synthesized_duration_ms = get_audio_duration_ms(segment.synthesized_path)
-            if self._needs_duration_retry(segment, segment.synthesized_duration_ms):
-                raw_path.unlink(missing_ok=True)
-                reusable_raw = False
-        if not reusable_raw:
-            segment.synthesized_path = self._synthesize_with_duration_retry(segment, raw_path)
-        segment.synthesized_duration_ms = get_audio_duration_ms(segment.synthesized_path)
         segment.fitted_path = self._fit_segment(segment, work)
         segment.fitted_duration_ms = get_audio_duration_ms(segment.fitted_path)
         return segment
 
-    def _synthesize_with_duration_retry(self, segment: DubbingSegment, raw_path: Path) -> str:
+    def _promote_to_cache(self, src: Path, dest: Path) -> str:
+        """先落同目录临时文件再原子替换到全局缓存；若目标在 Windows 上被占用，降级用任务目录成品。"""
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        staged = dest.with_name(
+            f".{dest.stem}.{os.getpid()}.{threading.get_ident()}.tmp{dest.suffix}"
+        )
+        try:
+            shutil.copy2(src, staged)
+            os.replace(staged, dest)
+            return str(dest)
+        except OSError:
+            staged.unlink(missing_ok=True)
+            return str(src)
+
+    def _synthesize_with_duration_retry(
+        self, segment: DubbingSegment, work: Path, ext: str
+    ) -> str:
         last_path = ""
         original_style = segment.style_prompt
         for attempt in range(3):
-            raw_path.unlink(missing_ok=True)
+            # 每次重试写独立文件名，绝不 unlink 共享缓存路径，彻底杜绝 Windows WinError 32
+            attempt_path = work / f"{segment.index:04d}_raw_try{attempt}.{ext}"
             style_prompt = original_style
             if attempt == 1 and original_style:
                 style_prompt = "自然、清晰地朗读。"
@@ -238,7 +288,7 @@ class DubbingPipeline:
             result = self.synthesizer.synthesize(
                 SynthesisRequest(
                     text=segment.text_for_tts,
-                    output_path=str(raw_path),
+                    output_path=str(attempt_path),
                     voice=segment.voice,
                     style_prompt=style_prompt,
                     clone_audio_path=segment.clone_audio_path,

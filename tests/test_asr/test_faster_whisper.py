@@ -94,3 +94,57 @@ def test_winerror_193_produces_actionable_chinese_error(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="运行程序无效或已损坏") as exc_info:
         asr._run()
     assert "管理模型" in str(exc_info.value)
+
+
+def test_auto_device_prefers_xxl_and_falls_back_to_cpu_binary(tmp_path, monkeypatch):
+    xxl_dir, bin_dir, _ = _isolate_dirs(tmp_path, monkeypatch)
+    cpu_exe = bin_dir / "whisper-faster.exe"
+    cpu_exe.write_bytes(b"MZ_CPU")
+
+    # 无 XXL 时 device="auto" 回退到 CPU 二进制并切 device="cpu"
+    asr_cpu = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="faster-whisper-xxl.exe",
+        whisper_model="tiny",
+        model_dir=str(tmp_path),
+        device="auto",
+        vad_method="silero_v4",
+    )
+    assert Path(asr_cpu.faster_whisper_program) == cpu_exe
+    assert asr_cpu.device == "cpu"
+    assert asr_cpu.vad_method == ""
+
+    # 有 XXL 时 device="auto" 解析出 XXL 完整路径并保持 device="auto"
+    xxl_exe = xxl_dir / "faster-whisper-xxl.exe"
+    xxl_exe.write_bytes(b"MZ_XXL")
+    asr_xxl = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="faster-whisper-xxl.exe",
+        whisper_model="tiny",
+        model_dir=str(tmp_path),
+        device="auto",
+    )
+    assert Path(asr_xxl.faster_whisper_program) == xxl_exe
+    assert asr_xxl.device == "auto"
+
+
+def test_winerror_1455_produces_friendly_pagefile_error(tmp_path, monkeypatch):
+    xxl_dir, _, _ = _isolate_dirs(tmp_path, monkeypatch)
+    (xxl_dir / "faster-whisper-xxl.exe").write_bytes(b"MZ_XXL")
+
+    asr = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="faster-whisper-xxl",
+        whisper_model="large-v3",
+        model_dir=str(tmp_path),
+        device="auto",
+    )
+
+    def fake_popen(*args, **kwargs):
+        err = OSError(12, "Pagefile too small")
+        err.winerror = 1455  # type: ignore[attr-defined]
+        raise err
+
+    monkeypatch.setattr(fw.subprocess, "Popen", fake_popen)
+    with pytest.raises(RuntimeError, match="页面文件"):
+        asr._run()

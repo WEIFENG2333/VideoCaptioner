@@ -194,3 +194,34 @@ class TestGuards:
     def test_download_requires_target_dir(self):
         with pytest.raises(ValueError):
             MediaDownloader("https://example.com/v")
+
+    def test_subtitle_429_retries_video_without_subtitles(self, tmp_path, monkeypatch):
+        seen_writesubs = []
+
+        def fake_download(self, video_format, cookies_browser=None, player_client=None, include_subtitles=True):
+            seen_writesubs.append(include_subtitles)
+            if include_subtitles:
+                raise RuntimeError("Unable to download video subtitles for 'en': HTTP Error 429")
+            out = tmp_path / "video.mp4"
+            out.write_bytes(b"MP4")
+            return str(out), None
+
+        monkeypatch.setattr(MediaDownloader, "_download", fake_download)
+        video, sub = MediaDownloader("https://www.youtube.com/shorts/abc", str(tmp_path)).run()
+        assert seen_writesubs == [True, False]
+        assert video == str(tmp_path / "video.mp4") and sub is None
+
+    def test_prefers_requested_downloads_filepath_over_prepare_filename(self, tmp_path, monkeypatch):
+        real_video = tmp_path / "merged_real.mp4"
+        real_video.write_bytes(b"MP4")
+
+        def extract_info(ydl, url):
+            return {
+                "title": "Very Long Video",
+                "ext": "webm",
+                "requested_downloads": [{"filepath": str(real_video)}],
+            }
+
+        monkeypatch.setattr(media.yt_dlp, "YoutubeDL", _fake_ydl({"extract_info": extract_info}))
+        video, _sub = MediaDownloader("https://example.com/v", str(tmp_path)).run()
+        assert video == str(real_video)

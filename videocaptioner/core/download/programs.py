@@ -107,11 +107,19 @@ class ProgramVariant:
         dirs = extra_dirs if extra_dirs is not None else _default_bin_dirs()
         if self.marker:
             marker_path = dirs[0] / self.marker
-            if marker_path.is_file():
+            try:
+                has_marker = marker_path.is_file()
+            except OSError:
+                has_marker = False
+            if has_marker:
                 return _detect_executables(self.executables, dirs)
             # CPU and GPU archives both contain whisper-cli.exe.  Once an
             # installer marker exists, only its matching row may report ready.
-            if any(dirs[0].glob(".whisper-cpp-*.installed")):
+            try:
+                has_any_marker = any(dirs[0].glob(".whisper-cpp-*.installed"))
+            except OSError:
+                has_any_marker = False
+            if has_any_marker:
                 return ProgramStatus(False)
             # A legacy/manual unmarked executable is treated as the safe CPU
             # variant instead of incorrectly claiming both variants exist.
@@ -146,6 +154,14 @@ def detect_program(kind: str, extra_dirs: tuple[Path, ...] | None = None) -> Pro
     return _detect_executables(_EXECUTABLES.get(kind, ()), extra_dirs)
 
 
+def _is_valid_bin(path: Path) -> bool:
+    """安全探测可执行文件是否有效：Windows 杀软锁文件（WinError 5）时返回 False，绝不崩启动。"""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def _detect_executables(
     names: tuple[str, ...], extra_dirs: tuple[Path, ...] | None = None
 ) -> ProgramStatus:
@@ -154,11 +170,14 @@ def _detect_executables(
         path = shutil.which(name)
         if path:
             resolved = Path(path)
-            if not resolved.exists() or (resolved.is_file() and resolved.stat().st_size > 0):
-                return ProgramStatus(True, name, path)
+            try:
+                if not resolved.exists() or (resolved.is_file() and resolved.stat().st_size > 0):
+                    return ProgramStatus(True, name, path)
+            except OSError:
+                continue
         for directory in dirs:
             for candidate in (directory / name, directory / f"{name}.exe"):
-                if candidate.is_file() and candidate.stat().st_size > 0:
+                if _is_valid_bin(candidate):
                     return ProgramStatus(True, name, str(candidate))
     return ProgramStatus(False)
 

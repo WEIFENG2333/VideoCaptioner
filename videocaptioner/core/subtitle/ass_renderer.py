@@ -19,6 +19,7 @@ from videocaptioner.config import FONTS_PATH, RESOURCE_PATH
 from videocaptioner.core.entities import SubtitleLayoutEnum
 from videocaptioner.core.utils.logger import setup_logger
 from videocaptioner.core.utils.media_info import probe_media
+from videocaptioner.core.utils.subprocess_helper import managed_popen
 
 from .ass_utils import auto_wrap_ass_file
 from .preview_cache import preview_path
@@ -265,16 +266,16 @@ def _run_ffmpeg_with_progress(
     cmd_str = subprocess.list2cmdline(cmd)
     logger.debug("FFmpeg cmd: %s", cmd_str)
 
-    process = subprocess.Popen(
+    with managed_popen(
         cmd,
-        stdout=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         creationflags=_NO_WINDOW,
-    )
-    try:
+    ) as process:
+        assert process.stderr is not None
         total_duration = None
         while True:
             line = process.stderr.readline()
@@ -303,10 +304,6 @@ def _run_ffmpeg_with_progress(
 
         if progress_callback:
             progress_callback("100", "合成完成")
-    except BaseException:
-        if process.poll() is None:
-            process.kill()
-        raise
 
 
 def render_ass_video(
