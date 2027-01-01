@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import Callable, Optional, Union
 
 from videocaptioner.core.realtime import factory
 from videocaptioner.core.realtime.audio.capture import AudioCapture
-
-if TYPE_CHECKING:
-    from videocaptioner.core.realtime.audio.system_mac import MacSystemAudioCapture
+from videocaptioner.core.realtime.audio.system_mac import MacSystemAudioCapture
 from videocaptioner.core.realtime.backends.base import LiveTranscriber, TranscriberState
 from videocaptioner.core.realtime.caption import CaptionAssembler, OnCaption
 from videocaptioner.core.realtime.config import LiveCaptionConfig, LiveCaptionSource
 from videocaptioner.core.realtime.events import CaptionEntry
+from videocaptioner.core.realtime.recording.debug_tap import LiveDebugTap
 from videocaptioner.core.realtime.recording.history import LiveCaptionRecord, LiveCaptionStore
 from videocaptioner.core.realtime.recording.recorder import SessionRecorder
 from videocaptioner.core.translate.types import TranslatorType
+from videocaptioner.core.utils.debug import debug_enabled
 from videocaptioner.core.utils.logger import setup_logger
 
 logger = setup_logger("live_caption_session")
@@ -99,26 +99,19 @@ class LiveCaptionSession:
 
         translate_fn = factory.build_translate_fn(cfg)
         self._translator_fn = translate_fn
-        # 录制器：把音频录成 WAV、收集段落，结束时存成可回放的历史记录（无内容自动丢弃）。
-        if self._record_enabled:
-            self._recorder = SessionRecorder(
-                self._store, _source_label(cfg), _translate_label(cfg)
-            )
 
         # 调试落盘（VC_DEBUG=live 或全开时）：原生事件 + 喂送 PCM + 装配器输出，便于排查。
-        from videocaptioner.core.realtime.recording.debug_tap import LiveDebugTap
-        from videocaptioner.core.utils.debug import debug_enabled
         if debug_enabled("live"):
             try:
                 self._debug = LiveDebugTap(time.strftime("%Y%m%d-%H%M%S"))
             except Exception:
                 logger.exception("实时字幕调试落盘初始化失败（忽略）")
 
-        recorder = self._recorder
-        debug = self._debug
         ui_caption = self._on_caption
 
         def assembler_caption(entry: CaptionEntry) -> None:
+            recorder = self._recorder
+            debug = self._debug
             if recorder is not None:
                 recorder.note_caption(entry)
             if debug is not None:
@@ -139,13 +132,22 @@ class LiveCaptionSession:
         # 先开采集（入队缓冲），再起后端（voxgate 自起子进程 / fun-asr 连云端）。
         # macOS 原生系统声音走 ScreenCaptureKit 子进程；否则走 PortAudio 输入设备。
         if cfg.system_audio_native:
-            from videocaptioner.core.realtime.audio.system_mac import MacSystemAudioCapture
-
             self._audio = MacSystemAudioCapture()
         else:
             self._audio = AudioCapture(device_index=cfg.device_index)
-        self._audio.start()
-        self._backend.start()
+        try:
+            self._audio.start()
+            self._backend.start()
+        except Exception:
+            # 启动阶段失败立即清理已打开资源，避免残留空录制目录/0 字节 WAV。
+            self.stop()
+            raise
+
+        # 采集与后端均成功启动后再创建录制器（写 WAV 与历史记录）。
+        if self._record_enabled:
+            self._recorder = SessionRecorder(
+                self._store, _source_label(cfg), _translate_label(cfg)
+            )
 
     def pump(self, cancel_check: Callable[[], None]) -> None:
         """阻塞音频泵：读 PCM → 喂后端，直到 stop / 取消。"""

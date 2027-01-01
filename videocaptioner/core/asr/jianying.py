@@ -3,17 +3,22 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import requests
+from curl_cffi import requests as cffi_requests
 
 from videocaptioner.config import VERSION
 
 from .asr_data import ASRDataSeg
 from .base import BaseASR
 from .status import ASRStatus
+
+_HTTP_TIMEOUT = 30
+_SIGN_TIMEOUT = 15
 
 
 class JianYingASR(BaseASR):
@@ -57,7 +62,7 @@ class JianYingASR(BaseASR):
             "adjust_endtime": 200,
             "audio": self.store_uri,
             "caption_type": 2,
-            "client_request_id": "45faf98c-160f-4fae-a649-6d89b0fe35be",
+            "client_request_id": str(uuid.uuid4()),
             "max_lines": 1,
             "songs_info": [
                 {"end_time": self.end_time, "id": "", "start_time": self.start_time}
@@ -69,7 +74,10 @@ class JianYingASR(BaseASR):
             url="/lv/v1/audio_subtitle/submit", pf="4", appvr="6.6.0", tdid=self.tdid
         )
         headers = self._build_headers(device_time, sign)
-        response = requests.post(url, json=payload, headers=headers)
+        response = requests.post(
+            url, json=payload, headers=headers, timeout=_HTTP_TIMEOUT
+        )
+        response.raise_for_status()
         resp_data = response.json()
 
         if resp_data.get("ret") != "0":
@@ -96,7 +104,10 @@ class JianYingASR(BaseASR):
             url="/lv/v1/audio_subtitle/query", pf="4", appvr="6.6.0", tdid=self.tdid
         )
         headers = self._build_headers(device_time, sign)
-        response = requests.post(url, json=payload, headers=headers)
+        response = requests.post(
+            url, json=payload, headers=headers, timeout=_HTTP_TIMEOUT
+        )
+        response.raise_for_status()
         resp_data = response.json()
 
         if resp_data.get("ret") != "0":
@@ -146,10 +157,9 @@ class JianYingASR(BaseASR):
         return f"{self.__class__.__name__}-{self.crc32_hex}-{self.need_word_time_stamp}"
 
     def _get_tid(self):
-        i = str(datetime.datetime.now().year)[3]
-        fr = 390 + int(i)
-        ed = "3278516897751" if int(i) % 2 != 0 else f"{uuid.getnode():013d}"
-        return f"{fr}{ed}"
+        year_digit = int(str(datetime.datetime.now().year)[-1])
+        prefix = 390 + year_digit
+        return f"{prefix}{secrets.randbelow(10**13):013d}"
 
     def _generate_sign_parameters(
         self, url: str, pf: str = "4", appvr: str = "6.6.0", tdid=""
@@ -168,19 +178,24 @@ class JianYingASR(BaseASR):
             "tdid": self.tdid,
             "t": current_time,
         }
-        # Replace with your actual endpoint URL
         get_sign_url = "https://asrtools-update.bkfeng.top/sign"
         try:
-            response = requests.post(get_sign_url, json=data, headers=headers)
+            response = cffi_requests.post(
+                get_sign_url,
+                json=data,
+                headers=headers,
+                impersonate="chrome",
+                timeout=_SIGN_TIMEOUT,
+            )
             response.raise_for_status()
             response_data = response.json()
             sign = response_data.get("sign")
             if not sign:
                 raise ValueError("No 'sign' in response")
-        except requests.exceptions.RequestException as e:
-            raise RuntimeError(f"HTTP Request failed: {e}")
-        except ValueError as ve:
-            raise RuntimeError(f"Invalid response: {ve}")
+        except Exception as e:
+            if isinstance(e, ValueError):
+                raise RuntimeError(f"Invalid response: {e}") from e
+            raise RuntimeError(f"HTTP Request failed: {e}") from e
         return sign.lower(), current_time
 
     def _build_headers(self, device_time: str, sign: str) -> Dict[str, str]:
@@ -211,7 +226,9 @@ class JianYingASR(BaseASR):
             url="/lv/v1/upload_sign", pf="4", appvr="6.6.0", tdid=self.tdid
         )
         headers = self._build_headers(device_time, sign)
-        response = requests.post(url, data=payload, headers=headers)
+        response = requests.post(
+            url, data=payload, headers=headers, timeout=_HTTP_TIMEOUT
+        )
         response.raise_for_status()
         login_data = response.json()
         self.access_key = login_data["data"]["access_key_id"]
@@ -239,8 +256,11 @@ class JianYingASR(BaseASR):
         authorization = f"AWS4-HMAC-SHA256 Credential={self.access_key}/{datestamp}/cn/vod/aws4_request, SignedHeaders=x-amz-date;x-amz-security-token, Signature={signature}"
         headers["authorization"] = authorization
         response = requests.get(
-            f"https://vod.bytedanceapi.com/?{request_parameters}", headers=headers
+            f"https://vod.bytedanceapi.com/?{request_parameters}",
+            headers=headers,
+            timeout=_HTTP_TIMEOUT,
         )
+        response.raise_for_status()
         store_infos = response.json()
 
         self.store_uri = store_infos["Result"]["UploadAddress"]["StoreInfos"][0][
@@ -261,7 +281,10 @@ class JianYingASR(BaseASR):
         """Upload the file"""
         url = f"https://{self.upload_hosts}/{self.store_uri}?partNumber=1&uploadID={self.upload_id}"
         headers = self._upload_headers()
-        response = requests.put(url, data=self.file_binary, headers=headers)
+        response = requests.put(
+            url, data=self.file_binary, headers=headers, timeout=_HTTP_TIMEOUT
+        )
+        response.raise_for_status()
         resp_data = response.json()
         assert resp_data["success"] == 0, f"File upload failed: {response.text}"
         return resp_data
@@ -271,15 +294,53 @@ class JianYingASR(BaseASR):
         url = f"https://{self.upload_hosts}/{self.store_uri}?uploadID={self.upload_id}"
         payload = f"1:{self.crc32_hex}"
         headers = self._upload_headers()
-        response = requests.post(url, data=payload, headers=headers)
+        response = requests.post(
+            url, data=payload, headers=headers, timeout=_HTTP_TIMEOUT
+        )
+        response.raise_for_status()
         resp_data = response.json()
         return resp_data
 
     def _upload_commit(self):
-        """Commit the uploaded file"""
-        url = f"https://{self.upload_hosts}/{self.store_uri}?uploadID={self.upload_id}&partNumber=1&x-amz-security-token={self.session_token}"
-        headers = self._upload_headers()
-        requests.put(url, data=self.file_binary, headers=headers)
+        """Commit the uploaded file via ByteDance VOD CommitUploadInner."""
+        request_parameters = (
+            "Action=CommitUploadInner&SpaceName=lv-mac-recognition&Version=2020-11-19"
+        )
+        payload = json.dumps({"SessionKey": self.session_key, "Functions": []})
+        t = datetime.datetime.now(datetime.timezone.utc)
+        amz_date = t.strftime("%Y%m%dT%H%M%SZ")
+        datestamp = t.strftime("%Y%m%d")
+        headers = {
+            "x-amz-date": amz_date,
+            "x-amz-security-token": self.session_token,
+        }
+        if self.secret_key is None:
+            raise ValueError("Secret key not initialized")
+        signature = aws_signature(
+            self.secret_key,
+            request_parameters,
+            headers,
+            method="POST",
+            payload=payload,
+            region="cn",
+            service="vod",
+        )
+        headers["authorization"] = (
+            f"AWS4-HMAC-SHA256 Credential={self.access_key}/{datestamp}/cn/vod/aws4_request, "
+            f"SignedHeaders=x-amz-date;x-amz-security-token, Signature={signature}"
+        )
+        headers["content-type"] = "application/json"
+        response = requests.post(
+            f"https://vod.bytedanceapi.com/?{request_parameters}",
+            data=payload,
+            headers=headers,
+            timeout=_HTTP_TIMEOUT,
+        )
+        response.raise_for_status()
+        resp_data = response.json()
+        vod_error = (resp_data.get("ResponseMetadata") or {}).get("Error")
+        if vod_error:
+            raise RuntimeError(f"VOD commit failed: {vod_error}")
         return self.store_uri
 
 

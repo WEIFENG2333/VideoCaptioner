@@ -31,7 +31,12 @@ class SubprocessCancelled(RuntimeError):
 
 
 def terminate_process_tree(proc: subprocess.Popen, timeout: float = 2.0) -> None:
-    """递归终止子进程及其全部后代进程（Windows/POSIX 通用，不抛异常）。"""
+    """递归终止子进程及其全部后代进程（Windows/POSIX 通用，不抛异常）。
+
+    注意：``psutil`` 只负责枚举与清理孙/后代进程；直接子进程 ``proc`` 始终通过
+    ``Popen.terminate/kill/wait`` 回收，避免 ``psutil.wait_procs`` 抢走 POSIX
+    ``waitpid`` 导致 ``Popen`` 误把被杀进程的 ``returncode`` 置为 0。
+    """
     if proc is None:
         return
     try:
@@ -40,39 +45,27 @@ def terminate_process_tree(proc: subprocess.Popen, timeout: float = 2.0) -> None
     except OSError:
         return
 
+    children = []
     if psutil is not None:
         try:
-            parent = psutil.Process(proc.pid)
-            children = parent.children(recursive=True)
-            for child in children:
-                try:
-                    child.terminate()
-                except psutil.Error:
-                    pass
-            try:
-                parent.terminate()
-            except psutil.Error:
-                pass
-            _gone, alive = psutil.wait_procs([*children, parent], timeout=timeout)
-            for p in alive:
-                try:
-                    p.kill()
-                except psutil.Error:
-                    pass
-            if alive:
-                psutil.wait_procs(alive, timeout=1.0)
-            try:
-                proc.wait(timeout=0.5)
-            except (OSError, subprocess.SubprocessError):
-                pass
-            return
+            children = psutil.Process(proc.pid).children(recursive=True)
         except psutil.NoSuchProcess:
             return
         except Exception as exc:
-            logger.debug("psutil 终止进程树失败，回退原生 kill: %s", exc)
+            logger.debug("psutil 枚举子进程树失败: %s", exc)
+
+    for child in children:
+        try:
+            child.terminate()
+        except Exception:
+            pass
 
     try:
         proc.terminate()
+    except OSError:
+        pass
+
+    try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
@@ -82,6 +75,19 @@ def terminate_process_tree(proc: subprocess.Popen, timeout: float = 2.0) -> None
             pass
     except OSError:
         pass
+
+    if children and psutil is not None:
+        try:
+            _gone, alive = psutil.wait_procs(children, timeout=min(timeout, 1.0))
+            for p in alive:
+                try:
+                    p.kill()
+                except psutil.Error:
+                    pass
+            if alive:
+                psutil.wait_procs(alive, timeout=1.0)
+        except Exception as exc:
+            logger.debug("psutil 清理后代进程失败: %s", exc)
 
 
 class ProcessTracker:

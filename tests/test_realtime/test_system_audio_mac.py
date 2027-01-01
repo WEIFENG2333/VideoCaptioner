@@ -38,9 +38,9 @@ def _fake(tmp_path, name, body):
     # venv 路径含空格 → 不能用 #!<python> shebang（内核按空格切断解释器路径）。改用 /bin/sh
     # 启动器把带空格的 python 路径加引号 exec。
     impl = tmp_path / (name + "_impl.py")
-    impl.write_text(body)
+    impl.write_text(body, encoding="utf-8")
     launcher = tmp_path / name
-    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{impl}"\n')
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{impl}"\n', encoding="utf-8")
     launcher.chmod(0o755)
     return str(launcher)
 

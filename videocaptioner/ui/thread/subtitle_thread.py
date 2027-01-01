@@ -283,7 +283,7 @@ class SubtitleThread(WorkerThread):
         )
         logger.info("字幕保存到 %s", self.task.output_path)
 
-        # 全流程任务的主输出在任务目录（subtitle.ass，供合成消费）；
+        # 全流程任务的主输出在任务目录（subtitle.ass，保留分轨信息供合成/配音消费）；
         # 字幕成品本身也交付到视频旁，遵循播放器 sidecar 约定。
         if self.task.need_next_task and self.task.video_path:
             tag = (

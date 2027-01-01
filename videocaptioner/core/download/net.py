@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import re
@@ -14,6 +13,8 @@ import urllib.request
 from http.cookiejar import Cookie
 from pathlib import Path
 from typing import Callable, Optional, TypeVar
+
+import requests
 
 from videocaptioner.config import APPDATA_PATH
 from videocaptioner.core.utils.logger import setup_logger
@@ -58,19 +59,19 @@ def fetch_bilibili_buvid(timeout: int = 8) -> dict[str, str]:
     """从 B 站 spi 接口领一份匿名设备指纹 cookie（buvid3/buvid4）。
 
     B 站对没有 buvid 的请求按风控返回 412 Precondition Failed
-    （yt-dlp#9119），匿名解析/下载前注入即可通过。失败返回空 dict，
-    调用方按"没有缓解手段"继续。
+    （yt-dlp#9119），匿名解析/下载前注入即可通过。使用 requests（内置
+    certifi 根证书）避免 PyInstaller 冻结包中 urllib 缺少系统 CA 报 SSL
+    校验失败。失败返回空 dict，调用方按"没有缓解手段"继续。
     """
     spi_url = "https://api.bilibili.com/x/frontend/finger/spi"
-    request = urllib.request.Request(
-        spi_url,
-        headers={"User-Agent": _BROWSER_UA, "Referer": "https://www.bilibili.com/"},
-    )
+    headers = {"User-Agent": _BROWSER_UA, "Referer": "https://www.bilibili.com/"}
     try:
         # B 站直连绕开海外全局代理，降低触发 412 风控的概率
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(request, timeout=timeout) as response:
-            payload = json.load(response)
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.get(spi_url, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            payload = response.json()
         data = payload.get("data") or {}
         cookies = {}
         if data.get("b_3"):

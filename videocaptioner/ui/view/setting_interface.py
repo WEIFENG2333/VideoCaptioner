@@ -6,6 +6,7 @@ from typing import Any
 
 from PyQt5.QtCore import (
     QEasingCurve,
+    QEvent,
     QProcess,
     QPropertyAnimation,
     QRectF,
@@ -81,6 +82,7 @@ from videocaptioner.ui.common.dubbing_options import (
     is_provider_default_base,
     provider_title,
 )
+from videocaptioner.ui.common.infobar_guard import cleanup_infobar_managers
 from videocaptioner.ui.common.model_options import (
     FUN_ASR_MODEL_OPTIONS,
     WHISPER_API_MODEL_OPTIONS,
@@ -2213,6 +2215,9 @@ class SettingsDialog(MaskDialogBase):
         main_window = parent.window() if parent is not None else None
         super().__init__(main_window)
         self._main_window = main_window
+        self._closing = False
+        if main_window is not None:
+            main_window.installEventFilter(self)
         # 卡片阴影是静态的（淡入/淡出只动遮罩、不动卡片，见 showEvent/done），
         # 不再每帧重栅格，因此可以用更柔和的大 blur 让卡片更有浮起感。
         self.setShadowEffect(48, (0, 12), QColor(0, 0, 0, 130))
@@ -2251,21 +2256,55 @@ class SettingsDialog(MaskDialogBase):
         return True
 
     def showEvent(self, event):  # noqa: N802
+        self._closing = False
+        self._sync_mask_geometry()
         self._resize_card()
         # 关键优化：不走 MaskDialogBase 的「整窗淡入」——它给整窗（遮罩 + 940x680
-        # 卡片 + 阴影）套一个 opacity 动画，每帧都要把大卡片重栅格化（实测约 9ms/帧，
-        # 淡入期间累计重栅格 ≈100ms+），表现为「右侧内容像是慢慢才加载出来」。
-        # 改为只淡入遮罩（纯色矩形，约 0.4ms/帧），卡片即时满不透明出现：内容立刻可见、
-        # 开/关都跟手。
+        # 卡片 + 阴影）套一个 opacity 动画，每帧都要把大卡片重栅格化，改为只淡入遮罩。
         QDialog.showEvent(self, event)
+        self.activateWindow()
+        self.setFocus()
         self._fade_mask(0.0, 1.0, 150)
 
-    def done(self, code):  # noqa: N802
-        from videocaptioner.ui.common.infobar_guard import cleanup_infobar_managers
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() == Qt.Key_Escape:  # type: ignore[attr-defined]
+            event.accept()
+            self.done(0)
+            return
+        super().keyPressEvent(event)
 
+    def eventFilter(self, obj, event):  # noqa: N802
+        if (
+            self.isVisible()
+            and obj is self._main_window
+            and event.type() in (QEvent.Resize, QEvent.Move)
+        ):
+            self._sync_mask_geometry()
+            self._resize_card()
+        return super().eventFilter(obj, event)
+
+    def _sync_mask_geometry(self) -> None:
+        host = self._main_window
+        if host is not None and host.width() > 0 and host.height() > 0:
+            self.setGeometry(0, 0, host.width(), host.height())
+            self.windowMask.setGeometry(0, 0, host.width(), host.height())
+
+    def done(self, code):  # noqa: N802
+        if self._closing:
+            return
+        self._closing = True
         cleanup_infobar_managers(self)
         # 关闭同理：只淡出遮罩，不对大卡片做 opacity 动画（点遮罩空白处关闭也因此跟手）。
-        self._fade_mask(1.0, 0.0, 110, on_finish=lambda: QDialog.done(self, code))
+        self._fade_mask(
+            1.0,
+            0.0,
+            110,
+            on_finish=lambda: self._finish_done(code),
+        )
+
+    def _finish_done(self, code: int) -> None:
+        self._closing = False
+        QDialog.done(self, code)
 
     def _fade_mask(self, start: float, end: float, duration: int, on_finish=None) -> None:
         effect = QGraphicsOpacityEffect(self.windowMask)

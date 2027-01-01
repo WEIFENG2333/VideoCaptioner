@@ -3,7 +3,11 @@
 锁住"并发配额满之类的硬失败 → 停链路（不再挂在监听中空转）"的行为。
 """
 
+import pytest
+
+from videocaptioner.core.realtime import session as session_mod
 from videocaptioner.core.realtime.config import LiveCaptionConfig
+from videocaptioner.core.realtime.recording.history import LiveCaptionStore
 from videocaptioner.core.realtime.session import LiveCaptionSession
 
 
@@ -75,5 +79,39 @@ def test_stop_tears_down_even_after_request_stop():
 
     session.stop()  # 幂等：再调不重复收尾
     assert audio.stopped == 1 and backend.stopped == 1 and asm.closed == 1
+
+
+def test_start_failure_leaves_no_orphan_recording_dir(tmp_path, monkeypatch):
+    class _FailAudio:
+        def __init__(self, **_kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("no microphone")
+
+        def read(self, timeout=0.1):
+            return None
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(session_mod, "AudioCapture", _FailAudio)
+    monkeypatch.setattr(session_mod.factory, "build_translate_fn", lambda _cfg: None)
+    monkeypatch.setattr(
+        session_mod.factory,
+        "build_backend",
+        lambda _cfg, **_kw: _StubBackend(),
+    )
+
+    store = LiveCaptionStore(root=tmp_path / "live-caption")
+    sess = LiveCaptionSession(
+        LiveCaptionConfig(), on_caption=lambda _e: None, store=store
+    )
+    with pytest.raises(RuntimeError, match="no microphone"):
+        sess.start()
+
+    assert not (tmp_path / "live-caption").exists() or list(
+        (tmp_path / "live-caption").iterdir()
+    ) == []
 
 

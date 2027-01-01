@@ -1180,14 +1180,10 @@ class SubtitleInterface(QWidget):
         config = task.subtitle_config
         if config is None:
             return tr("subtitle.error.no_config")
-        # 校正、智能断句、LLM 翻译三者任一开启都依赖大模型配置。
-        needs_llm = (
-            bool(cfg.need_optimize.value)
-            or bool(cfg.need_split.value)
-            or (
-                bool(cfg.need_translate.value)
-                and cfg.translator_service.value == TranslatorServiceEnum.OPENAI
-            )
+        # 仅在校正或 LLM 翻译开启时强依赖大模型；断句在无 LLM 时自动降级为规则分割。
+        needs_llm = bool(cfg.need_optimize.value) or (
+            bool(cfg.need_translate.value)
+            and cfg.translator_service.value == TranslatorServiceEnum.OPENAI
         )
         if needs_llm and not (config.api_key and config.base_url and config.llm_model):
             return tr("subtitle.error.need_llm")
