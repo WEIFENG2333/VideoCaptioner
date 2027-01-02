@@ -606,11 +606,11 @@ Valid
 
     def test_parse_srt_tolerates_a_few_single_line_cues(self):
         """少量单行异常不应拖垮整份双轨字幕；异常条自身仍按单语保留。"""
-        # 100个块，97个有翻译
+        # 100个块，97个真实双语（不依赖 langdetect 对无意义拉丁串的随机猜测）
         blocks = []
         for i in range(97):
             blocks.append(
-                f"{i+1}\n00:00:{i:02d},000 --> 00:00:{i+1:02d},000\nText{i}\nTrans{i}\n"
+                f"{i+1}\n00:00:{i:02d},000 --> 00:00:{i+1:02d},000\nText{i}\n译文{i}\n"
             )
         for i in range(97, 100):
             blocks.append(
@@ -619,8 +619,8 @@ Valid
 
         srt = "\n".join(blocks)
         asr_data = ASRData.from_srt(srt)
-        assert asr_data.segments[0].translated_text == "Trans0"
-        assert asr_data.segments[96].translated_text == "Trans96"
+        assert asr_data.segments[0].translated_text == "译文0"
+        assert asr_data.segments[96].translated_text == "译文96"
         assert asr_data.segments[97].text == "Text97"
         assert not asr_data.segments[97].translated_text
 
