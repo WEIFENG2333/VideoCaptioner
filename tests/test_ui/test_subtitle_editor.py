@@ -2,14 +2,44 @@
 
 import pytest
 from PyQt5.QtCore import Qt
+from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QWidget
 
-from videocaptioner.ui.view.subtitle_interface import SubtitleLineEditor
+from videocaptioner.ui.view.subtitle_interface import SubtitleInterface, SubtitleLineEditor
 
 
 @pytest.fixture(scope="module")
 def app():
     return QApplication.instance() or QApplication([])
+
+
+def test_import_sizes_rows_for_multiline_original(app, tmp_path):
+    first = "When the morning sun comes through the window, we can start the experiment."
+    second = "I will meet you at the laboratory entrance when you arrive."
+    path = tmp_path / "wrapped.srt"
+    path.write_text(
+        f"1\n00:00:01,000 --> 00:00:03,000\n{first}\n{second}\n\n"
+        "2\n00:00:04,000 --> 00:00:05,000\nDone.\n",
+        encoding="utf-8",
+    )
+    page = SubtitleInterface()
+    page.resize(1440, 700)
+    page.show()
+    try:
+        app.processEvents()
+        page.load_subtitle_file(str(path))
+        app.processEvents()
+        table = page.tablePanel.table
+        assert page.model.index(0, 2).data() == f"{first}\n{second}"
+        assert table.wordWrap()
+        assert table.rowHeight(0) >= table.sizeHintForRow(0)
+        page.resize(1120, 700)
+        QTest.qWait(200)
+        assert table.rowHeight(0) >= table.sizeHintForRow(0)
+        assert table.rowHeight(0) > table.rowHeight(1)
+        assert table.rowHeight(1) == table.verticalHeader().defaultSectionSize()
+    finally:
+        page.close()
 
 
 def test_focus_does_not_select_all(app):

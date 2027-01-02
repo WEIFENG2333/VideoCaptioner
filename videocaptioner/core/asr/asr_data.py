@@ -561,7 +561,8 @@ class ASRData:
         if suffix == ".srt":
             return ASRData.from_srt(content)
         elif suffix == ".vtt":
-            if "<c>" in content:
+            # 普通 WebVTT 也允许包含 <c> 样式标签；仅当同时存在行内词级时间戳时才走 YouTube 词级解析。
+            if "<c>" in content and re.search(r"<\d{2}:\d{2}:\d{2}\.\d{3}>", content):
                 return ASRData.from_youtube_vtt(content)
             return ASRData.from_vtt(content)
         elif suffix == ".ass":

@@ -322,3 +322,57 @@ def test_zero_exit_with_srt_succeeds_without_completion_stdout_line(
     out = asr._run(callback=lambda p, m: events.append((p, m)))
     assert "short clip" in out
     assert sum(1 for p, _ in events if p == 100) == 1
+
+
+@pytest.mark.parametrize(
+    "gpu_name,expected",
+    [
+        ("NVIDIA GeForce RTX 5090", True),
+        ("NVIDIA GeForce RTX 5080", True),
+        ("NVIDIA GeForce RTX 5070 Ti", True),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", True),
+        ("NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition", True),
+        ("NVIDIA RTX PRO 6000", True),
+        ("NVIDIA RTX PRO 4000 Blackwell", True),
+        ("NVIDIA GeForce RTX 4090", False),
+        ("NVIDIA RTX 6000 Ada Generation", False),
+        ("NVIDIA RTX A6000", False),
+        ("NVIDIA GeForce RTX 3090", False),
+    ],
+)
+def test_is_rtx_50_series_detects_rtx_pro_blackwell(monkeypatch, gpu_name, expected):
+    from types import SimpleNamespace
+
+    fake_gputil = SimpleNamespace(getGPUs=lambda: [SimpleNamespace(name=gpu_name)])
+    monkeypatch.setattr(fw, "GPUtil", fake_gputil)
+    assert fw.is_rtx_50_series() is expected
+
+
+def test_is_rtx_50_series_without_gputil(monkeypatch):
+    monkeypatch.setattr(fw, "GPUtil", None)
+    assert fw.is_rtx_50_series() is False
+
+
+def test_build_command_adds_float16_for_rtx_pro_blackwell(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _, bin_dir, _ = _isolate_dirs(tmp_path, monkeypatch)
+    (bin_dir / "faster-whisper-xxl.exe").write_bytes(b"MZ_GPU")
+    fake_gputil = SimpleNamespace(
+        getGPUs=lambda: [
+            SimpleNamespace(name="NVIDIA RTX PRO 6000 Blackwell Workstation Edition")
+        ]
+    )
+    monkeypatch.setattr(fw, "GPUtil", fake_gputil)
+    monkeypatch.setattr(fw, "has_cuda_gpu", lambda: True)
+
+    asr = fw.FasterWhisperASR(
+        audio_input=b"RIFF",
+        faster_whisper_program="faster-whisper-xxl.exe",
+        whisper_model="tiny",
+        model_dir=str(tmp_path),
+        device="cuda",
+    )
+    cmd = asr._build_command(str(tmp_path / "audio.wav"))
+    assert "--compute_type" in cmd
+    assert cmd[cmd.index("--compute_type") + 1] == "float16"

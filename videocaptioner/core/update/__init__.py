@@ -18,6 +18,7 @@ from videocaptioner.core.update.lifecycle import (
     VersionTransition,
     cleanup_update_cache,
     clear_pending_prev_version,
+    consume_update_error,
     detect_version_transition,
     peek_pending_prev_version,
     record_pending_update,
@@ -39,5 +40,6 @@ __all__ = [
     "detect_version_transition",
     "peek_pending_prev_version",
     "clear_pending_prev_version",
+    "consume_update_error",
     "cleanup_update_cache",
 ]

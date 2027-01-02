@@ -143,3 +143,57 @@ def test_download_update_passes_sha256(monkeypatch, tmp_path):
     assert captured["sha256"] == "deadbeef"
     assert tuple(captured["urls"]) == gh_mirror_urls("https://github.com/x/y.zip")
     assert captured["urls"][-1] == "https://github.com/x/y.zip"
+
+
+def test_win_helper_leaves_target_cwd_and_logs_swap_errors(tmp_path):
+    new_dir = tmp_path / "staging" / "VideoCaptioner"
+    target = tmp_path / "app" / "VideoCaptioner"
+    error_log = tmp_path / "cache" / installer.UPDATE_ERROR_FILENAME
+    script = installer._win_helper(
+        new_dir, target, 4321, staging=tmp_path / "staging", error_log=error_log
+    )
+    # 必须先切出安装目录，防止 cmd 自身占用 target 目录句柄导致 move 必败形成循环更新
+    assert 'cd /d "%TEMP%"' in script
+    assert f'start "" /D "{target}" "{target / "VideoCaptioner.exe"}"' in script
+    assert f'echo swap_failed:target_locked_or_permission_denied > "{error_log}"' in script
+    assert f'echo swap_failed:move_new_dir_failed_rolled_back > "{error_log}"' in script
+
+
+def test_apply_update_windows_uses_cache_cwd_and_helper_name(tmp_path, monkeypatch):
+    app_parent = tmp_path / "apps"
+    target = app_parent / "VideoCaptioner"
+    target.mkdir(parents=True)
+    cache_dir = tmp_path / "user with spaces" / "update"
+    cache_dir.mkdir(parents=True)
+    zip_path = cache_dir / "VideoCaptioner-2.0.5.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("VideoCaptioner/VideoCaptioner.exe", "new-binary")
+
+    launched = {}
+
+    def fake_popen(cmd, **kwargs):
+        launched["cmd"] = cmd
+        launched["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(installer, "install_root", lambda: target)
+    monkeypatch.setattr(installer.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(installer.subprocess, "Popen", fake_popen)
+
+    installer.apply_update(zip_path)
+
+    assert launched["cmd"][:2] == ["cmd", "/c"]
+    assert launched["cmd"][2].startswith("apply_update_") and launched["cmd"][2].endswith(".cmd")
+    assert launched["kwargs"]["cwd"] == str(cache_dir)
+    assert (cache_dir / launched["cmd"][2]).is_file()
+
+
+def test_is_dir_writable_and_can_self_update_reject_unwritable_parent(tmp_path, monkeypatch):
+    app_parent = tmp_path / "apps"
+    target = app_parent / "VideoCaptioner"
+    target.mkdir(parents=True)
+    monkeypatch.setattr(installer, "install_root", lambda: target)
+    assert installer.can_self_update() is True
+
+    monkeypatch.setattr(installer, "_is_dir_writable", lambda p: p != app_parent)
+    assert installer.can_self_update() is False

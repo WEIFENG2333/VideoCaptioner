@@ -456,6 +456,37 @@ class TestFileIOEdgeCases:
             assert [seg.text for seg in loaded.segments] == ["今天天气", "怎么样"]
             assert loaded.segments[0].start_time == 200
 
+    @pytest.mark.parametrize("with_cue_ids", [False, True])
+    def test_load_vtt_with_class_span_keeps_all_cues(self, tmp_path, with_cue_ids):
+        """普通 WebVTT 中的 <c> 样式标签不应误判为 YouTube 词级时间戳格式。"""
+        first_id = "cue-a\n" if with_cue_ids else ""
+        second_id = "cue-b\n" if with_cue_ids else ""
+        path = tmp_path / "styled.vtt"
+        path.write_text(
+            "WEBVTT\n\n"
+            f"{first_id}00:00:01.000 --> 00:00:02.000\n<c>Hello</c>\n\n"
+            f"{second_id}00:00:03.000 --> 00:00:04.000\nWorld\n",
+            encoding="utf-8",
+        )
+        loaded = ASRData.from_subtitle_file(str(path))
+        assert [(seg.text, seg.start_time, seg.end_time) for seg in loaded.segments] == [
+            ("Hello", 1000, 2000),
+            ("World", 3000, 4000),
+        ]
+
+    def test_load_youtube_vtt_keeps_word_timestamps(self, tmp_path):
+        path = tmp_path / "word-timed.vtt"
+        path.write_text(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n"
+            "Hello<00:00:01.500><c> world</c>\n",
+            encoding="utf-8",
+        )
+        loaded = ASRData.from_subtitle_file(str(path))
+        assert [(seg.text, seg.start_time, seg.end_time) for seg in loaded.segments] == [
+            ("Hello", 1000, 1500),
+            ("world", 1500, 2000),
+        ]
+
     def test_save_supports_every_transcribe_output_format(self):
         """转录输出格式枚举里的每种格式（含 All 展开）都必须能落盘"""
         from videocaptioner.core.entities import TranscribeOutputFormatEnum
@@ -487,6 +518,65 @@ class TestFileIOEdgeCases:
 
 class TestParseEdgeCases:
     """测试解析边缘情况"""
+
+    @pytest.mark.parametrize(
+        "pairs",
+        [
+            [("Hello!", "How are you?")],
+            [("Hello" + mark, "How are you" + mark) for mark in (".", "!", "...", "?", "?!", "!!")],
+            [("<i>Yes.</i>", "I know.")] * 6,
+            [
+                ("Hello!", "How are you?"),
+                ("Yes.", "I know."),
+                ("Okay.", "Thank you."),
+                ("Not yet.", "Are you sure?"),
+                ("Good.", "That is fine."),
+                ("I see.", "Let us go."),
+                ("Where?", "Right here."),
+                ("Why?", "I have no idea."),
+            ],
+            [("When the morning sun comes through the window,", "we can start the experiment.")],
+            [("123", "...")],
+        ],
+    )
+    def test_import_multiline_english_preserves_original(self, tmp_path, monkeypatch, pairs):
+        from langdetect import DetectorFactory
+
+        from videocaptioner.core.entities import SubtitleLayoutEnum
+
+        monkeypatch.setattr(DetectorFactory, "seed", 0)
+        srt = "\n".join(
+            f"{i}\n00:00:0{i},000 --> 00:00:0{i+1},000\n{first}\n{second}\n"
+            for i, (first, second) in enumerate(pairs, 1)
+        )
+        path = tmp_path / "multiline.srt"
+        path.write_text(srt, encoding="utf-8")
+
+        data = ASRData.from_subtitle_file(str(path))
+
+        assert [s.text for s in data.segments] == [f"{a}\n{b}" for a, b in pairs]
+        assert all(not s.translated_text for s in data.segments)
+        assert data.to_srt(SubtitleLayoutEnum.ONLY_ORIGINAL) == srt
+
+    @pytest.mark.parametrize(
+        "first, second",
+        [
+            ("Good morning!", "早上好！"),
+            ("你好！", "Hello!"),
+            (
+                "This train will arrive at the station in ten minutes.",
+                "Este tren llegará a la estación en diez minutos.",
+            ),
+        ],
+    )
+    def test_parse_bilingual_srt_keeps_translation(self, monkeypatch, first, second):
+        from langdetect import DetectorFactory
+
+        monkeypatch.setattr(DetectorFactory, "seed", 0)
+        srt = f"1\n00:00:00,000 --> 00:00:01,000\n{first}\n{second}\n"
+        segment = ASRData.from_srt(srt).segments[0]
+        assert segment.text == first
+        assert segment.translated_text == second
 
     def test_parse_malformed_srt(self):
         """测试畸形SRT"""

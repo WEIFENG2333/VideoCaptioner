@@ -53,14 +53,16 @@ def run(args: Namespace, config: dict) -> int:
         output.error(f"Input file not found: {input_path}")
         return EXIT.FILE_NOT_FOUND
 
-    from videocaptioner.cli.validators import validate_subtitle_input
+    from videocaptioner.cli.validators import (
+        resolve_subtitle_stages,
+        skipped_llm_stage_warning,
+        validate_subtitle_input,
+    )
     err = validate_subtitle_input(input_path)
     if err is not None:
         return err
 
-    need_optimize = get(config, "subtitle.optimize", True)
     need_translate = get(config, "subtitle.translate", False)
-    need_split = get(config, "subtitle.split", True)
 
     # If user explicitly specified translator or target language, enable translation
     explicitly_wants_translate = getattr(args, "translator", None) or getattr(args, "target_language", None)
@@ -70,6 +72,13 @@ def run(args: Namespace, config: dict) -> int:
     elif explicitly_wants_translate:
         need_translate = True
     translator_service = get(config, "translate.service", "bing")
+
+    # Free translators work without an LLM key; skip only LLM-only optimization
+    # while preserving rule-based splitting (aligned with GUI).
+    stages = resolve_subtitle_stages(config, translate=need_translate)
+    if stages.skipped_llm and not getattr(args, "quiet", False):
+        output.warn(skipped_llm_stage_warning(translator_service, stages.skipped_llm))
+    need_optimize, need_split = stages.optimize, stages.split
 
     # Validate AFTER resolving the actual need_translate / need_optimize state
     needs_llm = need_optimize or (need_translate and translator_service == "llm")
@@ -203,19 +212,28 @@ def run(args: Namespace, config: dict) -> int:
             progress.update(pct)
 
     try:
-        # 1. Split：无词级时间戳时先就地拆成词级（对齐 GUI 流水线）。否则 fun-asr /
-        #    whisper-api 等不产词级时间戳的 ASR，其超长整句永远不会被断句，字幕会超长。
-        #    断句在 LLM 不可用时自动降级为规则分割（见 SubtitleSplitter），不会硬失败。
-        if need_split:
+        # 1. Split：有 LLM 时统一走语义断句；无 LLM 时仅对字词级 ASR 流或超长整段走规则断句，
+        #    避免把已切分好的普通字幕拆成假词流后误合并并丢失标点。
+        from videocaptioner.cli.validators import has_llm_configured
+        from videocaptioner.core.split.split import SubtitleSplitter, should_split_without_llm
+
+        llm_ready = has_llm_configured(config)
+        if need_split and (
+            llm_ready
+            or should_split_without_llm(
+                asr_data,
+                max_word_count_cjk=max_cjk,
+                max_word_count_english=max_english,
+            )
+        ):
             if not asr_data.is_word_timestamp():
                 asr_data = asr_data.split_to_word_segments()
             if asr_data.is_word_timestamp():
                 if progress:
                     progress.update(5, "Splitting subtitles...")
-                from videocaptioner.core.split.split import SubtitleSplitter
                 splitter = SubtitleSplitter(
                     thread_num=thread_num,
-                    model=llm_model,
+                    model=llm_model if llm_ready else "",
                     max_word_count_cjk=max_cjk,
                     max_word_count_english=max_english,
                 )
