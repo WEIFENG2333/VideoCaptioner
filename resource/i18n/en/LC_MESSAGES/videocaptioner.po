@@ -1840,6 +1840,9 @@ msgstr "FasterWhisper"
 msgid "enum.TranscribeModelEnum.JIANYING"
 msgstr "J Interface"
 
+msgid "enum.TranscribeModelEnum.SENSEVOICE"
+msgstr "SenseVoice (local)"
+
 msgid "enum.TranscribeModelEnum.WHISPER_API"
 msgstr "Whisper [API]"
 
@@ -3590,6 +3593,18 @@ msgstr "Prompt"
 
 msgid "settings.transcribe.prompt.desc"
 msgstr "Optional transcription prompt. Empty by default."
+
+msgid "settings.transcribe.sensevoice.device"
+msgstr "Inference device"
+
+msgid "settings.transcribe.sensevoice.device.desc"
+msgstr "Choose auto to let FunASR select the device."
+
+msgid "settings.transcribe.sensevoice.model"
+msgstr "SenseVoice model"
+
+msgid "settings.transcribe.sensevoice.model.desc"
+msgstr "Use a model ID or local folder. The VAD model downloads separately."
 
 msgid "settings.transcribe.source_language"
 msgstr "Source Language"

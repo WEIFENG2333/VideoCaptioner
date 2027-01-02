@@ -9,7 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from videocaptioner.cli import output
+from videocaptioner.core.application.app_config import SENSEVOICE_DEVICES
 from videocaptioner.core.application.config_store import get
+from videocaptioner.core.entities import LANGUAGES, TranscribeModelEnum, transcribe_languages_for
+from videocaptioner.core.utils.platform_utils import missing_sensevoice_dependencies
 
 # Shared file format constants
 AUDIO_EXTENSIONS = frozenset({"flac", "m4a", "mp3", "wav", "ogg", "opus", "aac", "wma"})
@@ -155,10 +158,54 @@ def validate_whisper_cpp() -> bool:
     return True
 
 
+def sensevoice_problem(config: dict) -> tuple[str, str, str] | None:
+    """Return the first local setup problem and its fix for preflight and doctor."""
+    missing = missing_sensevoice_dependencies()
+    if missing:
+        return (
+            "sensevoice.dependencies",
+            f"SenseVoice dependencies are not installed: {', '.join(missing)}",
+            "Install SenseVoice support: pip install 'videocaptioner[sensevoice]'",
+        )
+
+    device = get(config, "transcribe.sensevoice.device", "auto")
+    if device not in SENSEVOICE_DEVICES:
+        return (
+            "sensevoice.device",
+            f"Unsupported SenseVoice device: {device}",
+            f"Choose --sensevoice-device from {', '.join(SENSEVOICE_DEVICES)}",
+        )
+
+    languages = [
+        LANGUAGES[lang.value] or "auto"
+        for lang in transcribe_languages_for(TranscribeModelEnum.SENSEVOICE)
+    ]
+    language = get(config, "transcribe.language", "auto") or "auto"
+    if language not in languages:
+        return (
+            "sensevoice.language",
+            f"Unsupported SenseVoice language: {language}",
+            f"Choose --language from {', '.join(languages)}",
+        )
+    return None
+
+
+def validate_sensevoice(config: dict | None = None) -> bool:
+    problem = sensevoice_problem(config or {})
+    if problem:
+        _, message, fix = problem
+        output.error(message)
+        output.hint(fix)
+        return False
+    return True
+
+
 def validate_transcribe(config: dict) -> bool:
     """Validate config for transcribe command."""
     asr = get(config, "transcribe.asr", "faster-whisper")
 
+    if asr == "sensevoice":
+        return validate_sensevoice(config)
     if asr == "whisper-api":
         return validate_whisper_api(config)
     if asr == "fun-asr":

@@ -48,14 +48,34 @@ videocaptioner transcribe <文件> [选项]
 
 | 选项 | 说明 |
 |------|------|
-| `--asr` | ASR 引擎：`bijian`(默认,免费) `jianying`(免费) `fun-asr` `whisper-api` `whisper-cpp` `faster-whisper`。bijian/jianying 仅支持中英文，其他语言用 fun-asr / whisper-api / whisper-cpp / faster-whisper |
+| `--asr` | ASR 引擎：`bijian`(默认,免费) `jianying`(免费) `fun-asr` `sensevoice` `whisper-api` `whisper-cpp` `faster-whisper`。bijian/jianying 仅支持中英文，本地 SenseVoice 支持中文、粤语、英语、日语和韩语 |
 | `--language CODE` | 源语言 ISO 639-1 代码，如 `zh` `en` `ja`，或 `auto`（默认） |
 | `--word-timestamps` | 输出词级时间戳（配合字幕断句使用） |
+| `--sensevoice-model` | FunASR 模型名或本地目录，默认 `iic/SenseVoiceSmall` |
+| `--sensevoice-device` | 运行设备，可选 `auto`（默认）、`cpu`、`cuda`、`mps` |
 | `--whisper-api-key` | Whisper API 密钥（仅 `--asr whisper-api`） |
 | `--whisper-api-base` | Whisper API 地址 |
 | `--whisper-model` | Whisper 模型名（whisper-api 默认 whisper-1，whisper-cpp 默认 large-v2） |
 | `-o PATH` | 输出文件或目录路径 |
 | `--format` | 输出格式：`srt`(默认) `ass` `txt` `json` |
+
+#### 使用本地 SenseVoice
+
+在 Python 环境中安装可选依赖。源码用户可运行 `uv sync --extra sensevoice`。已有 PyTorch 环境时，请确认 TorchAudio 与其版本和设备类型匹配。
+
+```bash
+pip install "videocaptioner[sensevoice]"
+videocaptioner transcribe video.mp4 --asr sensevoice --sensevoice-device cpu -o video.srt
+```
+
+在 Python 环境中启动桌面版后，可在「转录配置」选择「SenseVoice（本地）」，设置模型目录和设备，点击「测试转录」检查环境。
+
+![SenseVoice 本地转录配置](./images/sensevoice-local.png)
+
+- `sensevoice` 在本地识别，不需要 API 密钥。`fun-asr` 选项使用百炼云服务。字幕优化和翻译可能将转写文本发送给配置的服务。
+- 首次加载会下载或检查模型。`--sensevoice-model` 可以指定本地识别模型目录，语音检测模型 `fsmn-vad` 仍会单独加载。
+- `--word-timestamps` 使用模型返回的有效词级对齐。缺少对齐时会使用句子或音频片段的时间范围。
+- 超过 20 分钟的音频按不重叠的区间处理，避免同一句在两个区间重复输出。连续讲话时建议复核切分处的字幕。
 
 ---
 

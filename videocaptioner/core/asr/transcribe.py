@@ -4,6 +4,7 @@ from videocaptioner.core.asr.chunked_asr import ChunkedASR
 from videocaptioner.core.asr.faster_whisper import FasterWhisperASR
 from videocaptioner.core.asr.fun_asr import BailianFunASR
 from videocaptioner.core.asr.jianying import JianYingASR
+from videocaptioner.core.asr.sensevoice import SenseVoiceASR
 from videocaptioner.core.asr.whisper_api import WhisperAPI
 from videocaptioner.core.asr.whisper_cpp import WhisperCppASR
 from videocaptioner.core.entities import TranscribeConfig, TranscribeModelEnum
@@ -80,6 +81,9 @@ def _create_asr_instance(
 
     elif model_type == TranscribeModelEnum.BAILIAN_FUN_ASR:
         return _create_fun_asr(audio_path, config, use_cache=use_cache)
+
+    elif model_type == TranscribeModelEnum.SENSEVOICE:
+        return _create_sensevoice_asr(audio_path, config, use_cache=use_cache)
 
     elif model_type == TranscribeModelEnum.FASTER_WHISPER:
         return _create_faster_whisper_asr(audio_path, config, use_cache=use_cache)
@@ -172,6 +176,28 @@ def _create_fun_asr(
         asr_kwargs=asr_kwargs,
         chunk_concurrency=1,
         chunk_length=60 * 20,
+        chunk_overlap=0,
+    )
+
+
+def _create_sensevoice_asr(
+    audio_path: str, config: TranscribeConfig, *, use_cache: bool = True
+) -> ChunkedASR:
+    """Run local SenseVoice one chunk at a time."""
+    return ChunkedASR(
+        asr_class=SenseVoiceASR,
+        audio_path=audio_path,
+        asr_kwargs={
+            "use_cache": use_cache,
+            "need_word_time_stamp": config.need_word_time_stamp,
+            "language": config.transcribe_language or "auto",
+            "model": config.sensevoice_model or SenseVoiceASR.DEFAULT_MODEL,
+            "device": config.sensevoice_device,
+        },
+        chunk_concurrency=1,
+        chunk_length=60 * 20,
+        # One VAD sentence in the overlap is too short for the shared
+        # two-segment matcher and could be emitted by both chunks.
         chunk_overlap=0,
     )
 

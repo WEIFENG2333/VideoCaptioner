@@ -37,6 +37,8 @@ ENV_MAP: Dict[str, str] = {
     "VIDEOCAPTIONER_FUN_ASR_API_KEY": "fun_asr.api_key",
     "VIDEOCAPTIONER_FUN_ASR_API_BASE": "fun_asr.api_base",
     "VIDEOCAPTIONER_FUN_ASR_MODEL": "fun_asr.model",
+    "VIDEOCAPTIONER_SENSEVOICE_MODEL": "transcribe.sensevoice.model",
+    "VIDEOCAPTIONER_SENSEVOICE_DEVICE": "transcribe.sensevoice.device",
     "VIDEOCAPTIONER_DEEPLX_ENDPOINT": "translate.deeplx_endpoint",
     "VIDEOCAPTIONER_TARGET_LANG": "translate.target_language",
     "VIDEOCAPTIONER_DUBBING_PROVIDER": "dubbing.provider",
@@ -164,6 +166,10 @@ DEFAULTS: Dict[str, Any] = {
         "language": "auto",
         "output_format": "srt",
         "word_timestamp": False,
+        "sensevoice": {
+            "model": "iic/SenseVoiceSmall",
+            "device": "auto",
+        },
         "faster_whisper": {
             "program": "faster-whisper-xxl.exe",
             "model": "tiny",

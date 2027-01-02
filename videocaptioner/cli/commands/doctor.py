@@ -11,6 +11,7 @@ from datetime import date
 from pathlib import Path
 
 from videocaptioner.cli import exit_codes as EXIT
+from videocaptioner.cli.validators import sensevoice_problem
 from videocaptioner.core.application.config_store import CONFIG_FILE, DEFAULTS, get
 from videocaptioner.core.dubbing import build_dubbing_config
 from videocaptioner.core.dubbing.presets import (
@@ -161,6 +162,9 @@ def _check_config_file() -> Check:
 def _check_transcribe(config: dict) -> list[Check]:
     asr = get(config, "transcribe.asr", "bijian")
     checks = [Check("transcribe.asr", "ok", f"default ASR: {asr}")]
+    if asr == "sensevoice" and (problem := sensevoice_problem(config)):
+        name, message, fix = problem
+        checks.append(Check(name, "error", message, fix))
     if asr == "whisper-api" and not get(config, "whisper_api.api_key", ""):
         checks.append(Check("whisper_api.api_key", "error", "Whisper API key is missing", "Run 'videocaptioner config set whisper_api.api_key <key>'"))
     if asr == "fun-asr" and not get(config, "fun_asr.api_key", ""):
@@ -394,6 +398,9 @@ def _check_api_transcribe(config: dict) -> list[Check]:
         return [Check("api.transcribe", "warn", "Skipped real ASR request because Whisper API key is missing", "Run 'videocaptioner config set whisper_api.api_key <key>'")]
     if asr == "fun-asr" and not get(config, "fun_asr.api_key", ""):
         return [Check("api.transcribe", "warn", "Skipped real ASR request because Bailian Fun-ASR API key is missing", "Run 'videocaptioner config set fun_asr.api_key <key>'")]
+    if asr == "sensevoice" and (problem := sensevoice_problem(config)):
+        _, message, fix = problem
+        return [Check("api.transcribe", "warn", message, fix)]
     try:
         from videocaptioner.cli.config_adapter import app_config_from_cli
         from videocaptioner.core.application import TaskBuilder

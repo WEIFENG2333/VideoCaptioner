@@ -58,6 +58,8 @@ class TranscribeSettings:
     faster_whisper_ff_mdx_kim2: bool = False
     faster_whisper_one_word: bool = True
     faster_whisper_prompt: str = ""
+    sensevoice_model: str = "iic/SenseVoiceSmall"
+    sensevoice_device: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -198,11 +200,13 @@ CLI_ASR_MAPPING: dict[str, TranscribeModelEnum] = {
     "bijian": TranscribeModelEnum.BIJIAN,
     "jianying": TranscribeModelEnum.JIANYING,
     "fun-asr": TranscribeModelEnum.BAILIAN_FUN_ASR,
+    "sensevoice": TranscribeModelEnum.SENSEVOICE,
     "whisper-api": TranscribeModelEnum.WHISPER_API,
     "whisper-cpp": TranscribeModelEnum.WHISPER_CPP,
     "faster-whisper": TranscribeModelEnum.FASTER_WHISPER,
 }
 CLI_ASR_CHOICES: list[str] = list(CLI_ASR_MAPPING)
+SENSEVOICE_DEVICES = ("auto", "cuda", "cpu", "mps")
 
 
 def transcribe_model_from_cli(value: str) -> TranscribeModelEnum:

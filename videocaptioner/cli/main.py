@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from videocaptioner.cli import exit_codes as EXIT
-from videocaptioner.core.application.app_config import CLI_ASR_CHOICES
+from videocaptioner.core.application.app_config import CLI_ASR_CHOICES, SENSEVOICE_DEVICES
 
 
 def _configure_stdio() -> None:
@@ -100,6 +100,17 @@ def _add_common_options(parser: argparse.ArgumentParser) -> None:
     verbosity.add_argument("-q", "--quiet", action="store_true", help="Quiet mode (only output result path)")
 
 
+def _add_sensevoice_options(group) -> None:
+    group.add_argument(
+        "--sensevoice-model", metavar="MODEL",
+        help="Local SenseVoice model ID or directory (default: iic/SenseVoiceSmall)",
+    )
+    group.add_argument(
+        "--sensevoice-device", choices=SENSEVOICE_DEVICES,
+        help="SenseVoice inference device (default: auto)",
+    )
+
+
 def _build_transcribe_parser(subparsers) -> None:
     p = subparsers.add_parser(
         "transcribe",
@@ -117,6 +128,7 @@ def _build_transcribe_parser(subparsers) -> None:
         help="ASR engine (default: your configured engine, else bijian). "
              "bijian/jianying: free, no setup, Chinese & English only. "
              "fun-asr: Bailian recorded-file ASR. "
+             "sensevoice: local Chinese, Cantonese, English, Japanese or Korean. "
              "For other languages use fun-asr, whisper-api, whisper-cpp or faster-whisper",
     )
     asr.add_argument("--language", metavar="CODE",
@@ -137,6 +149,7 @@ def _build_transcribe_parser(subparsers) -> None:
                      help="Bailian/DashScope API base URL")
     asr.add_argument("--fun-asr-model", metavar="NAME",
                      help="Bailian Fun-ASR model name (default: fun-asr)")
+    _add_sensevoice_options(asr)
 
     # Advanced options (configurable via 'config set', hidden from --help)
     for arg in ["--fw-model", "--fw-device", "--fw-vad-method", "--fw-prompt", "--whisper-prompt"]:
@@ -411,6 +424,7 @@ def _build_process_parser(subparsers) -> None:
     pipe.add_argument("--fun-asr-api-key", metavar="KEY", help="Bailian/DashScope API key (for --asr fun-asr)")
     pipe.add_argument("--fun-asr-api-base", metavar="URL", help="Bailian/DashScope API base URL")
     pipe.add_argument("--fun-asr-model", metavar="NAME", help="Bailian Fun-ASR model name")
+    _add_sensevoice_options(pipe)
     pipe.add_argument("--translator", choices=["llm", "bing", "google"],
                       help="Translation service (default: bing). bing and google are free")
     pipe.add_argument("--to", dest="target_language", metavar="CODE", help="Target language BCP 47 code")
@@ -636,6 +650,8 @@ def _build_cli_overrides(args: argparse.Namespace) -> dict:
     # Transcribe
     _set("transcribe.asr", getattr(args, "asr", None))
     _set("transcribe.language", getattr(args, "language", None))
+    _set("transcribe.sensevoice.model", getattr(args, "sensevoice_model", None))
+    _set("transcribe.sensevoice.device", getattr(args, "sensevoice_device", None))
 
     # FasterWhisper
     _set("transcribe.faster_whisper.model", getattr(args, "fw_model", None))

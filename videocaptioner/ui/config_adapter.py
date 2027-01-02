@@ -39,6 +39,8 @@ def app_config_from_ui(cfg) -> AppConfig:
             fun_asr_api_key=str(cfg.fun_asr_api_key.value or ""),
             fun_asr_api_base=str(cfg.fun_asr_api_base.value or ""),
             fun_asr_model=str(cfg.fun_asr_model.value or ""),
+            sensevoice_model=str(cfg.sensevoice_model.value or "").strip() or "iic/SenseVoiceSmall",
+            sensevoice_device=str(cfg.sensevoice_device.value or "auto"),
             faster_whisper_program=str(cfg.faster_whisper_program.value or ""),
             faster_whisper_model=cfg.faster_whisper_model.value,
             faster_whisper_model_dir=faster_model_dir,

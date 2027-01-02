@@ -218,6 +218,9 @@ def _render_onboarding_template(config_data: dict) -> str:
 
 def _user_facing_config(config_data: dict) -> dict:
     """Keep onboarding config focused on settings users actually choose."""
+    transcribe = {"asr": config_data["transcribe"]["asr"]}
+    if transcribe["asr"] == "sensevoice":
+        transcribe["sensevoice"] = config_data["transcribe"]["sensevoice"]
     return {
         "llm": {
             "api_key": config_data["llm"]["api_key"],
@@ -234,9 +237,7 @@ def _user_facing_config(config_data: dict) -> dict:
             "api_base": config_data["fun_asr"]["api_base"],
             "model": config_data["fun_asr"]["model"],
         },
-        "transcribe": {
-            "asr": config_data["transcribe"]["asr"],
-        },
+        "transcribe": transcribe,
         "subtitle": {
             "optimize": config_data["subtitle"]["optimize"],
             "split": config_data["subtitle"]["split"],

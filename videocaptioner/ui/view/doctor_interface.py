@@ -1016,6 +1016,10 @@ def _build_doctor_config() -> dict:
         },
         "transcribe": {
             "asr": asr_name,
+            "sensevoice": {
+                "model": str(cfg.sensevoice_model.value or "").strip() or "iic/SenseVoiceSmall",
+                "device": cfg.sensevoice_device.value,
+            },
             "whisper_cpp": {
                 "model": getattr(cfg.whisper_model.value, "value", str(cfg.whisper_model.value)),
             },

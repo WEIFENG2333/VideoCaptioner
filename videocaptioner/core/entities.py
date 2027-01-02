@@ -131,6 +131,7 @@ class TranscribeModelEnum(Enum):
     WHISPER_API = "Whisper [API] ✨"
     FASTER_WHISPER = "FasterWhisper ✨"
     WHISPER_CPP = "WhisperCpp"
+    SENSEVOICE = "SenseVoice [FunASR] ✨"
 
 
 class TranslatorServiceEnum(Enum):
@@ -477,11 +478,19 @@ LANGUAGES = {
 
 # 各转录接口支持的源语言（唯一真源，CLI 与 GUI 共用）。
 # B 接口（必剪）/ J 接口（剪映）是国内剪辑工具的云端 ASR，只识别中文与英文，
-# 且实际由服务端自动判别、忽略显式语言；其余接口（Whisper / Fun-ASR）支持多语种。
+# 且实际由服务端自动判别、忽略显式语言。SenseVoice 支持自动检测和五种指定语言。
 # 不在表内的接口视为「不限制」，可选全部 TranscribeLanguageEnum。
 TRANSCRIBE_MODEL_LANGUAGES: dict[
     TranscribeModelEnum, tuple[TranscribeLanguageEnum, ...]
 ] = {
+    TranscribeModelEnum.SENSEVOICE: (
+        TranscribeLanguageEnum.AUTO,
+        TranscribeLanguageEnum.CHINESE,
+        TranscribeLanguageEnum.ENGLISH,
+        TranscribeLanguageEnum.YUE,
+        TranscribeLanguageEnum.JAPANESE,
+        TranscribeLanguageEnum.KOREAN,
+    ),
     TranscribeModelEnum.BIJIAN: (
         TranscribeLanguageEnum.AUTO,
         TranscribeLanguageEnum.CHINESE,
@@ -561,6 +570,9 @@ class TranscribeConfig:
     faster_whisper_ff_mdx_kim2: bool = False
     faster_whisper_one_word: bool = True
     faster_whisper_prompt: Optional[str] = None
+    # 本地 SenseVoice 配置
+    sensevoice_model: str = "iic/SenseVoiceSmall"
+    sensevoice_device: str = "auto"
 
     def _mask_key(self, key: Optional[str]) -> str:
         """Mask sensitive key for display"""
@@ -591,6 +603,10 @@ class TranscribeConfig:
             lines.append(f"API Base: {self.fun_asr_api_base}")
             lines.append(f"API Key: {self._mask_key(self.fun_asr_api_key)}")
             lines.append(f"API Model: {self.fun_asr_model}")
+
+        elif self.transcribe_model == TranscribeModelEnum.SENSEVOICE:
+            lines.append(f"Model: {self.sensevoice_model}")
+            lines.append(f"Device: {self.sensevoice_device}")
 
         elif self.transcribe_model == TranscribeModelEnum.FASTER_WHISPER:
             lines.append(

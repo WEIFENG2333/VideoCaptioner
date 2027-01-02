@@ -78,6 +78,12 @@ def app_config_from_cli(config: dict) -> AppConfig:
                 get(config, "fun_asr.api_base", "https://dashscope.aliyuncs.com") or ""
             ),
             fun_asr_model=str(get(config, "fun_asr.model", "fun-asr") or ""),
+            sensevoice_model=str(
+                get(config, "transcribe.sensevoice.model") or TranscribeSettings.sensevoice_model
+            ),
+            sensevoice_device=str(
+                get(config, "transcribe.sensevoice.device") or TranscribeSettings.sensevoice_device
+            ),
             faster_whisper_model=enum_by_value(
                 FasterWhisperModelEnum,
                 get(config, "transcribe.faster_whisper.model", "tiny"),

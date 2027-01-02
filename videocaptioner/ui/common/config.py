@@ -97,6 +97,10 @@ class PlatformAwareTranscribeModelValidator(ChoiceValidator):
         return value in self._options
 
     def correct(self, value):
+        # Keep a saved local model when the optional runtime was removed.
+        # Falling back to the first provider would send the recording online.
+        if value == TranscribeModelEnum.SENSEVOICE and not self.validate(value):
+            self._options.append(value)
         return value if self.validate(value) else self._options[0]
 
 
@@ -315,6 +319,11 @@ class Config(SettingsState):
     fun_asr_api_key = SettingField("FunASR", "FunAsrApiKey", "")
     fun_asr_model = SettingField("FunASR", "FunAsrModel", "fun-asr")
 
+    sensevoice_model = SettingField("SenseVoice", "Model", "iic/SenseVoiceSmall")
+    sensevoice_device = ChoiceSettingField(
+        "SenseVoice", "Device", "auto", ChoiceValidator(["auto", "cuda", "cpu", "mps"])
+    )
+
     # ------------------- 字幕配置 -------------------
     need_optimize = SettingField("Subtitle", "NeedOptimize", False, BoolValidator())
     need_translate = SettingField("Subtitle", "NeedTranslate", False, BoolValidator())
@@ -521,6 +530,7 @@ TRANSCRIBE_MODEL_KEYS = {
     TranscribeModelEnum.BIJIAN: "bijian",
     TranscribeModelEnum.JIANYING: "jianying",
     TranscribeModelEnum.BAILIAN_FUN_ASR: "fun-asr",
+    TranscribeModelEnum.SENSEVOICE: "sensevoice",
     TranscribeModelEnum.WHISPER_API: "whisper-api",
     TranscribeModelEnum.FASTER_WHISPER: "faster-whisper",
     TranscribeModelEnum.WHISPER_CPP: "whisper-cpp",
@@ -816,6 +826,8 @@ def _bindings() -> list[SharedConfigBinding]:
         SharedConfigBinding(cfg.fun_asr_api_key, "fun_asr.api_key"),
         SharedConfigBinding(cfg.fun_asr_api_base, "fun_asr.api_base"),
         SharedConfigBinding(cfg.fun_asr_model, "fun_asr.model"),
+        SharedConfigBinding(cfg.sensevoice_model, "transcribe.sensevoice.model"),
+        SharedConfigBinding(cfg.sensevoice_device, "transcribe.sensevoice.device"),
         SharedConfigBinding(cfg.faster_whisper_program, "transcribe.faster_whisper.program"),
         SharedConfigBinding(
             cfg.faster_whisper_model,

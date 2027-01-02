@@ -52,6 +52,11 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = []
+sensevoice = [
+    "funasr>=1.3.9,<2",
+    "torch>=1.13",
+    "torchaudio>=0.13",
+]
 # 硬字幕提取（OCR）。RapidOCR = PaddleOCR 的 PP-OCR 模型转 ONNX：中英文质量好、torch-free、
 # 纯 CPU、多平台一致；rapidocr 3.x 自带 PP-OCR mobile 模型（随包/离线可用，约 46M）。opencv 是
 # rapidocr 的传递依赖(opencv_python full)；体积/Qt 冲突敏感时可改 opencv-python-headless（需 uv override）。

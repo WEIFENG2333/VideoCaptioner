@@ -429,6 +429,26 @@ class SettingInterface(SettingsShell):
                 group,
             )
         )
+        self.senseVoiceModelRow = group.addRow(
+            SettingRow(
+                tr("settings.transcribe.sensevoice.model"),
+                tr("settings.transcribe.sensevoice.model.desc"),
+                BoundLineEdit(cfg.sensevoice_model, "iic/SenseVoiceSmall", group),
+                group,
+            )
+        )
+        self.senseVoiceDeviceRow = group.addRow(
+            SettingRow(
+                tr("settings.transcribe.sensevoice.device"),
+                tr("settings.transcribe.sensevoice.device.desc"),
+                BoundComboBox(
+                    cfg.sensevoice_device,
+                    options_from(cfg.sensevoice_device.validator.options),
+                    group,
+                ),
+                group,
+            )
+        )
         # 统一的真实转录测试：对所有服务（含 B/J 接口与本地模型）可用，
         # 与 doctor --check-api 共用 core 的 check_transcribe 入口。
         self.checkTranscribeButton = make_button(tr("settings.test_transcribe"), parent=group)
@@ -1254,6 +1274,8 @@ class SettingInterface(SettingsShell):
             self.whisperApiPromptRow,
         ]:
             row.setVisible(is_whisper_api)
+        for row in [self.senseVoiceModelRow, self.senseVoiceDeviceRow]:
+            row.setVisible(value == TranscribeModelEnum.SENSEVOICE)
         self.whisperCppModelRow.setVisible(is_whisper_cpp)
         self.whisperCppModelEntryRow.setVisible(is_whisper_cpp)
         for row in [
@@ -1276,7 +1298,7 @@ class SettingInterface(SettingsShell):
             row.setVisible(is_fun_asr)
         if is_fun_asr and cfg.fun_asr_api_base.value.strip() != "https://dashscope.aliyuncs.com":
             cfg.set(cfg.fun_asr_api_base, "https://dashscope.aliyuncs.com")
-        # 源语言按接口能力收窄：B/J 接口只识别中英，其余接口提供全语种。
+        # 按当前引擎提供可选的源语言。
         # 当前选择若不在新接口的支持集内，回落到自动检测。
         languages = transcribe_languages_for(value)
         if cfg.transcribe_language.value in languages:

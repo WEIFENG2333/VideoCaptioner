@@ -60,9 +60,9 @@ from videocaptioner.core.entities import (
     TranscribeTask,
     VideoInfo,
     WhisperModelEnum,
+    transcribe_languages_for,
 )
 from videocaptioner.core.utils.platform_utils import (
-    get_available_transcribe_models,
     open_folder,
     reveal_in_explorer,
 )
@@ -106,6 +106,7 @@ _PROVIDER_SHORT = {
     TranscribeModelEnum.BIJIAN: "B 接口",
     TranscribeModelEnum.JIANYING: "J 接口",
     TranscribeModelEnum.BAILIAN_FUN_ASR: "Fun-ASR",
+    TranscribeModelEnum.SENSEVOICE: "SenseVoice",
     TranscribeModelEnum.WHISPER_API: "Whisper API",
     TranscribeModelEnum.FASTER_WHISPER: "FasterWhisper",
     TranscribeModelEnum.WHISPER_CPP: "WhisperCpp",
@@ -284,6 +285,9 @@ def _service_model_spec(
     """返回服务的（模型候选列表, 当前模型）；没有模型概念的服务返回 None。"""
     if service == TranscribeModelEnum.BAILIAN_FUN_ASR:
         return list(FUN_ASR_MODEL_OPTIONS), str(cfg.fun_asr_model.value)
+    if service == TranscribeModelEnum.SENSEVOICE:
+        model = str(cfg.sensevoice_model.value or "").strip() or "iic/SenseVoiceSmall"
+        return [model], model
     if service == TranscribeModelEnum.WHISPER_API:
         return list(WHISPER_API_MODEL_OPTIONS), str(cfg.whisper_api_model.value)
     if service == TranscribeModelEnum.WHISPER_CPP:
@@ -1261,6 +1265,7 @@ class TranscriptionInterface(QWidget):
         self.paramsPanel.wordSwitch.toggled.connect(self._on_word_timestamp_toggled)
 
         self._connect_config_signal(cfg.transcribe_model, self._on_service_config_changed)
+        self._connect_config_signal(cfg.sensevoice_model, self._on_sensevoice_model_changed)
 
     def _connect_config_signal(self, option, handler: Callable):
         option.valueChanged.connect(handler)
@@ -1277,20 +1282,30 @@ class TranscriptionInterface(QWidget):
     # ------------------------------------------------------- config <-> UI
 
     def _load_params_from_config(self):
-        services = [_provider_short(model) for model in get_available_transcribe_models()]
+        services = [_provider_short(model) for model in cfg.transcribe_model.validator.options]
         self.paramsPanel.serviceSelect.setItems(
             services, _provider_short(cfg.transcribe_model.value)
         )
-        self.paramsPanel.languageSelect.setItems(
-            enum_options(TranscribeLanguageEnum),
-            enum_label(cfg.transcribe_language.value),
-        )
+        self._refresh_source_languages()
         self.paramsPanel.outputSelect.setItems(
             enum_options(TranscribeOutputFormatEnum),
             enum_label(cfg.transcribe_output_format.value),
         )
         self.paramsPanel.wordSwitch.setChecked(bool(cfg.transcribe_word_timestamp.value))
         self._refresh_service_row()
+
+    def _refresh_source_languages(self):
+        languages = transcribe_languages_for(cfg.transcribe_model.value)
+        if cfg.transcribe_language.value not in languages:
+            cfg.set(cfg.transcribe_language, TranscribeLanguageEnum.AUTO)
+        self.paramsPanel.languageSelect.setItems(
+            [enum_label(language) for language in languages],
+            enum_label(cfg.transcribe_language.value),
+        )
+
+    def _on_sensevoice_model_changed(self, _value: str):
+        if cfg.transcribe_model.value == TranscribeModelEnum.SENSEVOICE:
+            self._refresh_service_row()
 
     def _refresh_service_row(self):
         """服务变化后刷新模型行（无模型概念的服务隐藏模型行）。"""
@@ -1315,6 +1330,7 @@ class TranscriptionInterface(QWidget):
 
     def _on_service_config_changed(self, model: TranscribeModelEnum):
         self.paramsPanel.serviceSelect.setCurrentText(_provider_short(model))
+        self._refresh_source_languages()
         self._refresh_service_row()
 
     def _on_model_selected(self, model_name: str):

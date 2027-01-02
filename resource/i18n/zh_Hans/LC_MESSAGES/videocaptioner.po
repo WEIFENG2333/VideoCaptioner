@@ -1760,6 +1760,9 @@ msgstr "FasterWhisper"
 msgid "enum.TranscribeModelEnum.JIANYING"
 msgstr "J 接口"
 
+msgid "enum.TranscribeModelEnum.SENSEVOICE"
+msgstr "SenseVoice（本地）"
+
 msgid "enum.TranscribeModelEnum.WHISPER_API"
 msgstr "Whisper [API]"
 
@@ -3448,6 +3451,18 @@ msgstr "提示词"
 
 msgid "settings.transcribe.prompt.desc"
 msgstr "可选的转录提示词，默认空。"
+
+msgid "settings.transcribe.sensevoice.device"
+msgstr "推理设备"
+
+msgid "settings.transcribe.sensevoice.device.desc"
+msgstr "选择 auto 让 FunASR 自动选择设备。"
+
+msgid "settings.transcribe.sensevoice.model"
+msgstr "SenseVoice 模型"
+
+msgid "settings.transcribe.sensevoice.model.desc"
+msgstr "填写模型名称或本地目录。语音检测模型会单独下载。"
 
 msgid "settings.transcribe.source_language"
 msgstr "源语言"

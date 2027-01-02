@@ -2,6 +2,7 @@
 跨平台工具函数
 """
 
+import importlib.util
 import logging
 import os
 import platform
@@ -89,21 +90,27 @@ def is_macos() -> bool:
     return platform.system() == "Darwin"
 
 
+SENSEVOICE_RUNTIME_DEPENDENCIES = ("funasr", "torch", "torchaudio")
+
+
+def missing_sensevoice_dependencies() -> list[str]:
+    """无需导入大型运行库，检查本地 SenseVoice 的可选依赖。"""
+    return [
+        name
+        for name in SENSEVOICE_RUNTIME_DEPENDENCIES
+        if importlib.util.find_spec(name) is None
+    ]
+
+
+def is_model_available(model: TranscribeModelEnum) -> bool:
+    """检查当前平台和运行环境是否支持指定的转录模型。"""
+    if model == TranscribeModelEnum.FASTER_WHISPER:
+        return not is_macos()
+    if model == TranscribeModelEnum.SENSEVOICE:
+        return not missing_sensevoice_dependencies()
+    return True
+
+
 def get_available_transcribe_models() -> list[TranscribeModelEnum]:
-    """
-    获取当前平台可用的转录模型列表
-
-    macOS 上不支持 FasterWhisper，因为它依赖 CUDA/CuDNN
-
-    Returns:
-        list[TranscribeModelEnum]: 可用的转录模型列表
-    """
-    all_models = list(TranscribeModelEnum)
-
-    # macOS 上过滤掉 FasterWhisper
-    if is_macos():
-        return [
-            model for model in all_models if model != TranscribeModelEnum.FASTER_WHISPER
-        ]
-
-    return all_models
+    """获取当前平台可用的转录模型列表。"""
+    return [model for model in TranscribeModelEnum if is_model_available(model)]

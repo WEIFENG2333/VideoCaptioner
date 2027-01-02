@@ -71,6 +71,8 @@ class TaskBuilder:
             fun_asr_api_key=settings.fun_asr_api_key,
             fun_asr_api_base=settings.fun_asr_api_base,
             fun_asr_model=settings.fun_asr_model,
+            sensevoice_model=settings.sensevoice_model,
+            sensevoice_device=settings.sensevoice_device,
             faster_whisper_program=settings.faster_whisper_program,
             faster_whisper_model=settings.faster_whisper_model,
             faster_whisper_model_dir=settings.faster_whisper_model_dir,
