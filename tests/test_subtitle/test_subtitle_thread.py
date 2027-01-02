@@ -93,7 +93,18 @@ def run_thread_with_timeout(thread, timeout_ms=60000):
     timer.start(timeout_ms)
 
     thread.start()
-    loop.exec_()
+    try:
+        loop.exec_()
+    finally:
+        timer.stop()
+        # Custom finished/error signals fire before QThread::run() exits; wait for
+        # the OS thread to finish before Python can GC the QThread (avoids SIGABRT).
+        if thread.isRunning() and not thread.wait(5000):
+            if hasattr(thread, "stop"):
+                thread.stop()
+            else:
+                thread.terminate()
+                thread.wait(1000)
 
     return results
 
@@ -367,7 +378,12 @@ class TestSubtitleThreadSidecarDelivery:
         timer.timeout.connect(loop.quit)
         timer.start(10000)
         thread.start()
-        loop.exec_()
+        try:
+            loop.exec_()
+        finally:
+            timer.stop()
+            if thread.isRunning() and not thread.wait(5000):
+                thread.stop()
 
         assert not errors, f"Failed: {errors}"
         assert len(finished_args) == 1
