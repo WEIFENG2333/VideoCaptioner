@@ -25,16 +25,16 @@ def run(args: Namespace, config: dict) -> int:
     verbose = getattr(args, "verbose", False)
     quiet = getattr(args, "quiet", False)
 
-    no_optimize = not get(config, "subtitle.optimize", True)
     no_translate = not get(config, "subtitle.translate", False)
-    no_split = not get(config, "subtitle.split", True)
     no_synthesize = getattr(args, "no_synthesize", False)
     do_dub = getattr(args, "dub", False) or getattr(args, "dub_only", False)
     if getattr(args, "dub_only", False):
         no_synthesize = True
 
-    # If user specified --translator or --target-language, enable translation
-    if getattr(args, "translator", None) or getattr(args, "target_language", None):
+    # If user specified --translator or --target-language (without --no-translate), enable translation
+    if (
+        getattr(args, "translator", None) or getattr(args, "target_language", None)
+    ) and not getattr(args, "no_translate", False):
         no_translate = False
 
     # URL input not yet supported
@@ -60,8 +60,12 @@ def run(args: Namespace, config: dict) -> int:
             output.info("Audio file detected, skipping video synthesis")
 
     # Pre-flight validation
-    from videocaptioner.cli.validators import validate_dubbing, validate_process
-    if not validate_process(config, no_synthesize=no_synthesize):
+    from videocaptioner.cli.validators import (
+        resolve_subtitle_stages,
+        validate_dubbing,
+        validate_process,
+    )
+    if not validate_process(config, no_synthesize=no_synthesize, translate=not no_translate):
         return EXIT.USAGE_ERROR
     if do_dub and not validate_dubbing(
         config,
@@ -69,6 +73,10 @@ def run(args: Namespace, config: dict) -> int:
         rewrite=bool(get(config, "dubbing.rewrite_too_long", False)),
     ):
         return EXIT.USAGE_ERROR
+
+    stages = resolve_subtitle_stages(config, translate=not no_translate)
+    no_optimize = not stages.optimize
+    no_split = not stages.split
 
     out_arg = getattr(args, "output", None)
     if out_arg:

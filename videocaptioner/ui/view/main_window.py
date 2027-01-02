@@ -21,6 +21,7 @@ from videocaptioner.core.update import (
     apply_update,
     can_self_update,
     cleanup_update_cache,
+    consume_update_error,
     detect_version_transition,
     install_root,
     record_pending_update,
@@ -263,14 +264,29 @@ class MainWindow(FluentWindow):
         self.activateWindow()
 
     def _handle_startup_lifecycle(self) -> None:
-        """启动后处理：版本升级提示、清理旧更新包残留、检测上次未捕获崩溃。"""
+        """启动后处理：版本升级提示、清理旧更新包残留、检测上次换装失败与未捕获崩溃。"""
+        self._auto_update_failed = False
+        update_dir = CACHE_PATH / "update"
         root = install_root()
+        transition = detect_version_transition(VERSION)
+        update_error = "" if transition.is_upgrade else consume_update_error(update_dir)
         cleanup_update_cache(
-            CACHE_PATH / "update",
+            update_dir,
             install_parent=root.parent if root is not None else None,
+            keep_newer_than=None if transition.is_upgrade else VERSION,
         )
 
-        transition = detect_version_transition(VERSION)
+        if update_error:
+            self._auto_update_failed = True
+            InfoBar.warning(
+                title=tr("app.update.install_failed"),
+                content="上次自动替换安装目录未成功（可能被安全软件占用或缺少目录写入权限），已暂停自动下载，请手动下载安装包覆盖安装。",
+                isClosable=True,
+                position=InfoBarPosition.TOP,
+                duration=10000,
+                parent=self,
+            )
+
         if transition.is_upgrade:
             body = transition.release_notes.splitlines()[0] if transition.release_notes else tr(
                 "app.update.upgraded_body",
@@ -362,7 +378,12 @@ class MainWindow(FluentWindow):
         if self.updateCenter is not None:  # 防重复（手动检查叠加自动检查）
             return
         self.updateCenter = UpdateCenter(
-            info, CACHE_PATH / "update", self._install_update, blocked=block, parent=self
+            info,
+            CACHE_PATH / "update",
+            self._install_update,
+            blocked=block,
+            auto_download=not getattr(self, "_auto_update_failed", False),
+            parent=self,
         )
         self.updateCenter.stateChanged.connect(self._sync_update_item)
         self.updateCenter.start()

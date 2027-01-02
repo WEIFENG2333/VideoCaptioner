@@ -16,6 +16,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -27,6 +28,7 @@ logger = setup_logger("update_installer")
 
 STAGING_PREFIX = ".vc-update-staging-"
 BACKUP_SUFFIX = ".vc-backup"
+UPDATE_ERROR_FILENAME = "apply_update.error"
 
 
 def is_frozen() -> bool:
@@ -51,10 +53,23 @@ def install_root() -> Path | None:
     return exe.parent
 
 
+def _is_dir_writable(path: Path) -> bool:
+    """实际探测目录可写性（Windows 上 os.access 只看只读位、忽略 NTFS ACL，对 Program Files 会误报 True）。"""
+    if not path.is_dir():
+        return False
+    try:
+        fd, probe = tempfile.mkstemp(prefix=".vc-wprobe-", dir=str(path))
+        os.close(fd)
+        Path(probe).unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def can_self_update() -> bool:
-    """frozen + 能定位安装根 + 该位置可写（不可写需提权，视为不可自更新）。"""
+    """frozen + 能定位安装根 + 安装根及其父目录均真正可写（不可写需提权，视为不可自更新）。"""
     root = install_root()
-    return bool(root and os.access(root.parent, os.W_OK))
+    return bool(root and _is_dir_writable(root.parent) and _is_dir_writable(root))
 
 
 def download_update(
@@ -78,7 +93,7 @@ def download_update(
 
 def _choose_staging_dir(target: Path, zip_path: Path, pid: int) -> Path:
     """优先与 target 放同父目录，保证 move/mv 为同卷原子改名（避免 C:/D: 跨盘失败）。"""
-    if os.access(target.parent, os.W_OK):
+    if _is_dir_writable(target.parent):
         return target.parent / f"{STAGING_PREFIX}{pid}"
     return zip_path.parent / "staging"
 
@@ -104,22 +119,40 @@ def _extract(zip_path: Path, into: Path) -> Path:
     raise FileNotFoundError(f"更新包结构异常，未找到 {want} 于 {into}")
 
 
-def _win_helper(new_dir: Path, target: Path, pid: int, staging: Path | None = None) -> str:
+def _win_helper(
+    new_dir: Path,
+    target: Path,
+    pid: int,
+    staging: Path | None = None,
+    error_log: Path | None = None,
+) -> str:
     """Windows 原子备份+回滚换装脚本：
 
-    1. 等待原进程退出（加文件锁释放重试，应对杀软/资源管理器短暂占用）。
-    2. 先将旧目录改名为 .vc-backup（绝不先 rmdir 删旧版），若始终被锁则放弃换装并拉回旧版。
-    3. 保留 Inno Setup 卸载器 unins000.* 到新目录。
-    4. 移入新目录；若失败立即把 .vc-backup 改回原名，确保永不变砖。
-    5. 成功后清理备份与临时目录并启动新版。
+    1. 立即切离安装目录（cd /d "%TEMP%"），防止 helper 自身持有 target 目录句柄导致 move 必败。
+    2. 等待原进程退出（加文件锁释放重试，应对杀软/资源管理器短暂占用）。
+    3. 先将旧目录改名为 .vc-backup（绝不先 rmdir 删旧版），若始终被锁则记录错误并拉回旧版。
+    4. 保留 Inno Setup 卸载器 unins000.* 到新目录。
+    5. 移入新目录；若失败立即把 .vc-backup 改回原名并记录错误，确保永不变砖且不陷入循环下载。
+    6. 成功后清理备份与临时目录并启动新版。
     """
     exe = target / "VideoCaptioner.exe"
     backup = Path(f"{target}{BACKUP_SUFFIX}")
     staging_cleanup = f'rmdir /s /q "{staging}" >nul 2>&1\r\n' if staging else ""
+    write_backup_err = (
+        f'echo swap_failed:target_locked_or_permission_denied > "{error_log}"\r\n'
+        if error_log is not None
+        else ""
+    )
+    write_rollback_err = (
+        f'echo swap_failed:move_new_dir_failed_rolled_back > "{error_log}"\r\n'
+        if error_log is not None
+        else ""
+    )
     return (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
         "setlocal enabledelayedexpansion\r\n"
+        'cd /d "%TEMP%" >nul 2>&1\r\n'
         ":wait\r\n"
         f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n'
         f'if exist "{backup}" rmdir /s /q "{backup}" >nul 2>&1\r\n'
@@ -137,13 +170,18 @@ def _win_helper(new_dir: Path, target: Path, pid: int, staging: Path | None = No
         "if errorlevel 1 goto rollback\r\n"
         f'rmdir /s /q "{backup}" >nul 2>&1\r\n'
         f"{staging_cleanup}"
-        f'start "" "{exe}"\r\n'
+        f'start "" /D "{target}" "{exe}"\r\n'
         '(goto) 2>nul & del "%~f0"\r\n'
         ":rollback\r\n"
         f'move "{backup}" "{target}" >nul 2>&1\r\n'
-        ":abort_keep_old\r\n"
+        f"{write_rollback_err}"
         f"{staging_cleanup}"
-        f'start "" "{exe}"\r\n'
+        f'start "" /D "{target}" "{exe}"\r\n'
+        '(goto) 2>nul & del "%~f0"\r\n'
+        ":abort_keep_old\r\n"
+        f"{write_backup_err}"
+        f"{staging_cleanup}"
+        f'start "" /D "{target}" "{exe}"\r\n'
         '(goto) 2>nul & del "%~f0"\r\n'
     )
 
@@ -155,15 +193,27 @@ def _unix_helper(
     *,
     is_mac: bool,
     staging: Path | None = None,
+    error_log: Path | None = None,
 ) -> str:
     """macOS/Linux 原子备份+回滚换装脚本。"""
     backup = Path(f"{target}{BACKUP_SUFFIX}")
     relaunch = f'open "{target}"' if is_mac else f'"{target}/VideoCaptioner" &'
     quarantine = f'xattr -dr com.apple.quarantine "{target}" 2>/dev/null || true\n' if is_mac else ""
     staging_cleanup = f'rm -rf "{staging}"\n' if staging else ""
+    write_rollback_err = (
+        f'    echo "swap_failed:move_new_dir_failed_rolled_back" > "{error_log}"\n'
+        if error_log is not None
+        else ""
+    )
+    write_backup_err = (
+        f'  echo "swap_failed:target_locked_or_permission_denied" > "{error_log}"\n'
+        if error_log is not None
+        else ""
+    )
     return (
         "#!/bin/bash\n"
         "set -u\n"
+        'cd /tmp 2>/dev/null || cd "$HOME" || true\n'
         f"while kill -0 {pid} 2>/dev/null; do sleep 0.5; done\n"
         f'rm -rf "{backup}"\n'
         f'if mv "{target}" "{backup}"; then\n'
@@ -172,7 +222,10 @@ def _unix_helper(
         f"    {quarantine.strip()}\n"
         "  else\n"
         f'    mv "{backup}" "{target}" || true\n'
+        f"{write_rollback_err}"
         "  fi\n"
+        "else\n"
+        f"{write_backup_err}"
         "fi\n"
         f"{staging_cleanup}"
         f"{relaunch}\n"
@@ -189,31 +242,54 @@ def apply_update(zip_path: Path, *, staging_dir: Path | None = None) -> None:
     target = install_root()
     if target is None:
         raise RuntimeError("非打包运行，无法自更新")
+    if not _is_dir_writable(target.parent):
+        raise RuntimeError(f"安装目录不可写（可能需要管理员权限）：{target.parent}")
     pid = os.getpid()
     staging = staging_dir or _choose_staging_dir(target, zip_path, pid)
     if staging.exists():
         _rmtree(staging)
     new_artifact = _extract(zip_path, staging)
+    error_log = zip_path.parent / UPDATE_ERROR_FILENAME
+    error_log.unlink(missing_ok=True)
     system = platform.system()
 
     if system == "Windows":
-        # Helper 脚本放在 staging 外（zip_path.parent），这样 staging 目录能被 helper 自身干净删掉
+        # Helper 脚本放在 staging 外（zip_path.parent），并以该目录为 cwd 直接执行脚本名：
+        # 1) 子进程永不继承 target 为当前目录（否则 Windows move target 必然被自身锁死）；
+        # 2) 不经 cmd /c start 传带空格的绝对路径，避免用户名含空格时的引号解析坑与弹窗闪烁。
         helper = zip_path.parent / f"apply_update_{pid}.cmd"
-        helper.write_text(_win_helper(new_artifact, target, pid, staging=staging), encoding="utf-8")
+        helper.write_text(
+            _win_helper(new_artifact, target, pid, staging=staging, error_log=error_log),
+            encoding="utf-8",
+        )
         subprocess.Popen(
-            ["cmd", "/c", "start", "", "/min", str(helper)],
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            ["cmd", "/c", helper.name],
+            cwd=str(zip_path.parent),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "DETACHED_PROCESS", 0),
             close_fds=True,
         )
     else:
         helper = zip_path.parent / f"apply_update_{pid}.sh"
         helper.write_text(
-            _unix_helper(new_artifact, target, pid, is_mac=system == "Darwin", staging=staging),
+            _unix_helper(
+                new_artifact,
+                target,
+                pid,
+                is_mac=system == "Darwin",
+                staging=staging,
+                error_log=error_log,
+            ),
             encoding="utf-8",
         )
         helper.chmod(0o755)
-        subprocess.Popen(["/bin/bash", str(helper)], start_new_session=True, close_fds=True)
+        subprocess.Popen(
+            ["/bin/bash", str(helper)],
+            cwd=str(zip_path.parent),
+            start_new_session=True,
+            close_fds=True,
+        )
     logger.info("update helper launched: %s → %s", new_artifact, target)
 
 

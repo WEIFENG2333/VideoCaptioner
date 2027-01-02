@@ -37,6 +37,9 @@ class _Handler(BaseHTTPRequestHandler):
         range_header = self.headers.get("Range")
         if range_header and range_header.startswith("bytes="):
             start = int(range_header.split("=")[1].rstrip("-"))
+            if start >= len(data):
+                self.send_error(416)
+                return
             self.send_response(206)
         else:
             self.send_response(200)
@@ -151,3 +154,29 @@ def test_progress_reported(server, tmp_path: Path):
     assert seen
     assert seen[-1][0] == len(PAYLOAD)
     assert seen[-1][1] == len(PAYLOAD)
+
+
+def test_verified_existing_file_reuses_cache_without_network(tmp_path: Path):
+    dest = tmp_path / "VideoCaptioner-2.0.5.zip"
+    dest.write_bytes(PAYLOAD)
+    seen: list[tuple[int, int | None]] = []
+    # 使用不可达 URL 证明根本没有发起网络请求
+    result = download_file(
+        ["http://127.0.0.1:1/should-not-be-called.zip"],
+        dest,
+        sha256=PAYLOAD_SHA256,
+        on_progress=lambda p: seen.append((p.received, p.total)),
+    )
+    assert result == dest
+    assert seen == [(len(PAYLOAD), len(PAYLOAD))]
+
+
+def test_range_416_resets_stale_part_and_retries_same_mirror(server, tmp_path: Path):
+    dest = tmp_path / "update.zip"
+    part = tmp_path / "update.zip.part"
+    # 写入一个比远端还大的脏 .part 触发 416 Range Not Satisfiable
+    part.write_bytes(b"X" * (len(PAYLOAD) + 1024))
+    result = download_file([f"{server}/ok.bin"], dest, sha256=PAYLOAD_SHA256)
+    assert result == dest
+    assert dest.read_bytes() == PAYLOAD
+    assert not part.exists()

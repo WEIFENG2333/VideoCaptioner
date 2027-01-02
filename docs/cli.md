@@ -63,11 +63,13 @@ videocaptioner transcribe <文件> [选项]
 
 处理字幕文件，支持三个步骤：
 
-1. **断句** — 按语义重新分割字幕（LLM）
+1. **断句** — 按语义或规则重新分割字幕（有 LLM 时走语义断句，无 LLM 时自动降级为规则断句）
 2. **优化** — 修正 ASR 错误、标点、格式（LLM）
 3. **翻译** — 翻译到其他语言（LLM / 必应 / 谷歌）
 
 默认开启优化和断句，翻译默认关闭。指定 `--translator` 或 `--target-language` 自动开启翻译。
+
+使用免费翻译（`bing` / `google`）且未配置 LLM API Key 时，会自动跳过依赖大模型的优化步骤并给出提示，规则断句与免费翻译仍可正常完成；配置 `llm.api_key`（或使用公益大模型 `llm.service = "immersive"`）后自动启用全部步骤。仅做优化或使用 `--translator llm` 时仍需要大模型配置。
 
 ```bash
 videocaptioner subtitle <字幕文件> [选项]

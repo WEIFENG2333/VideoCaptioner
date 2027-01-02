@@ -100,6 +100,19 @@ def download_file(
     if not urls:
         raise DownloadError(f"{dest.name}: 没有可用的下载地址")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    # 若目标文件已存在且通过完整校验（含 sha256/sha1 与可选 validate），直接复用，避免重复下载大包。
+    if dest.is_file() and (sha256 or sha1):
+        try:
+            _verify_digest(dest, "sha256", sha256)
+            _verify_digest(dest, "sha1", sha1)
+            if validate is not None:
+                validate(dest)
+            size = dest.stat().st_size
+            if on_progress is not None:
+                on_progress(DownloadProgress(dest.name, size, size))
+            return dest
+        except (DownloadError, OSError):
+            pass
     part = dest.with_suffix(dest.suffix + ".part")
     http = session or requests.Session()
     proxies = None
@@ -139,40 +152,44 @@ def _fetch_to_part(
     *,
     proxies: dict[str, str] | None = None,
 ) -> None:
-    resume_from = part.stat().st_size if part.exists() else 0
-    headers = {"Range": f"bytes={resume_from}-"} if resume_from else {}
-    kwargs: dict = {
-        "stream": True,
-        "headers": headers,
-        "timeout": (CONNECT_TIMEOUT, READ_TIMEOUT),
-        "allow_redirects": True,
-    }
-    if proxies is not None:
-        kwargs["proxies"] = proxies
-    response = http.get(url, **kwargs)
-    if resume_from and response.status_code == 200:
-        # 服务器不支持 Range，从头下
-        resume_from = 0
-    elif response.status_code not in (200, 206):
-        response.close()
-        raise DownloadError(f"HTTP {response.status_code}")
-
-    total = _total_size(response, resume_from)
-    mode = "ab" if resume_from else "wb"
-    received = resume_from
-    with open(part, mode) as fh:
-        for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
-            if should_cancel is not None and should_cancel():
-                response.close()
-                raise DownloadCancelled(display_name)
-            if not chunk:
+    for attempt in range(2):
+        resume_from = part.stat().st_size if part.exists() else 0
+        headers = {"Range": f"bytes={resume_from}-"} if resume_from else {}
+        kwargs: dict = {
+            "stream": True,
+            "headers": headers,
+            "timeout": (CONNECT_TIMEOUT, READ_TIMEOUT),
+            "allow_redirects": True,
+        }
+        if proxies is not None:
+            kwargs["proxies"] = proxies
+        with http.get(url, **kwargs) as response:
+            if resume_from and response.status_code == 416 and attempt == 0:
+                # 旧 .part 偏移超出远端文件大小或服务端拒绝 Range：清掉 .part 后同镜像重下一次
+                part.unlink(missing_ok=True)
                 continue
-            fh.write(chunk)
-            received += len(chunk)
-            if on_progress is not None:
-                on_progress(DownloadProgress(display_name, received, total))
-    if total is not None and received < total:
-        raise DownloadError(f"连接中断（{received}/{total} 字节）")
+            if resume_from and response.status_code == 200:
+                # 服务器不支持 Range，从头下
+                resume_from = 0
+            elif response.status_code not in (200, 206):
+                raise DownloadError(f"HTTP {response.status_code}")
+
+            total = _total_size(response, resume_from)
+            mode = "ab" if resume_from else "wb"
+            received = resume_from
+            with open(part, mode) as fh:
+                for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                    if should_cancel is not None and should_cancel():
+                        raise DownloadCancelled(display_name)
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    received += len(chunk)
+                    if on_progress is not None:
+                        on_progress(DownloadProgress(display_name, received, total))
+            if total is not None and received < total:
+                raise DownloadError(f"连接中断（{received}/{total} 字节）")
+            return
 
 
 def _total_size(response: requests.Response, resume_from: int) -> int | None:

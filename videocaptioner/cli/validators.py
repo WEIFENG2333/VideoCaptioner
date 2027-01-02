@@ -5,6 +5,7 @@ BEFORE starting the actual task, so users get clear error messages upfront.
 """
 
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 from videocaptioner.cli import output
@@ -81,9 +82,11 @@ def validate_output_format(path: Path) -> int | None:
 
 
 def validate_llm(config: dict) -> bool:
-    """Validate LLM configuration (required for optimize, LLM translate, split)."""
-    api_key = get(config, "llm.api_key")
-    model = get(config, "llm.model")
+    """Validate LLM configuration (required for optimize, LLM translate)."""
+    if str(get(config, "llm.service", "") or "").strip() == "immersive":
+        return True
+    api_key = str(get(config, "llm.api_key", "") or "").strip()
+    model = str(get(config, "llm.model", "") or "").strip()
 
     if not api_key:
         output.config_missing_error(
@@ -174,20 +177,67 @@ def validate_transcribe(config: dict) -> bool:
     return True
 
 
-def validate_subtitle(config: dict) -> bool:
-    """Validate config for subtitle command."""
-    needs_llm = False
+# Translators that work without an LLM API key.
+FREE_TRANSLATORS = frozenset({"bing", "google"})
 
-    optimize = get(config, "subtitle.optimize", True)
-    translate = get(config, "subtitle.translate", False)
+
+@dataclass(frozen=True)
+class SubtitleStages:
+    """Effective subtitle stages after resolving LLM requirements."""
+
+    optimize: bool
+    split: bool
+    translate: bool
+    skipped_llm: tuple[str, ...] = ()
+
+
+def has_llm_configured(config: dict) -> bool:
+    """Return True when LLM credentials (or free immersive service) are configured."""
+    if str(get(config, "llm.service", "") or "").strip() == "immersive":
+        return True
+    return bool(str(get(config, "llm.api_key", "") or "").strip())
+
+
+def resolve_subtitle_stages(
+    config: dict, *, translate: bool | None = None
+) -> SubtitleStages:
+    """Resolve effective subtitle stages for CLI workflows.
+
+    Bing/Google translation and rule-based splitting work without an LLM key.
+    When a free translator is requested without LLM credentials, skip only the
+    LLM-only optimization stage instead of blocking translation upfront.
+    """
+    optimize = bool(get(config, "subtitle.optimize", True))
+    split = bool(get(config, "subtitle.split", True))
+    if translate is None:
+        translate = bool(get(config, "subtitle.translate", False))
+    translator = get(config, "translate.service", "bing")
+    if translate and translator in FREE_TRANSLATORS and not has_llm_configured(config):
+        skipped = ("optimization",) if optimize else ()
+        return SubtitleStages(
+            optimize=False,
+            split=split,
+            translate=True,
+            skipped_llm=skipped,
+        )
+    return SubtitleStages(optimize=optimize, split=split, translate=translate)
+
+
+def skipped_llm_stage_warning(translator: str, stages: tuple[str, ...]) -> str:
+    """Build the warning shown when free translation skips LLM-only stages."""
+    return (
+        f"No LLM API key configured; skipping LLM subtitle {' and '.join(stages)} "
+        f"for free '{translator}' translation (rule-based splitting remains active). "
+        "Set llm.api_key to enable it, or pass --no-optimize to suppress this warning."
+    )
+
+
+def validate_subtitle(config: dict, *, translate: bool | None = None) -> bool:
+    """Validate config for subtitle command."""
+    stages = resolve_subtitle_stages(config, translate=translate)
     translator = get(config, "translate.service", "bing")
 
-    if optimize:
-        needs_llm = True
-    if translate and translator == "llm":
-        needs_llm = True
-
-    if needs_llm:
+    if stages.optimize or (stages.translate and translator == "llm"):
         return validate_llm(config)
     return True
 
@@ -254,11 +304,13 @@ def validate_dubbing(config: dict, *, needs_video: bool = False, rewrite: bool =
     return True
 
 
-def validate_process(config: dict, no_synthesize: bool = False) -> bool:
+def validate_process(
+    config: dict, no_synthesize: bool = False, *, translate: bool | None = None
+) -> bool:
     """Validate config for full process command."""
     if not validate_transcribe(config):
         return False
-    if not validate_subtitle(config):
+    if not validate_subtitle(config, translate=translate):
         return False
     if not no_synthesize and not validate_ffmpeg():
         return False

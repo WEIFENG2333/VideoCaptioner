@@ -87,6 +87,32 @@ def test_cleanup_update_cache_removes_old_zips_and_staging_leftovers(tmp_path: P
     assert [p.name for p in install_parent.iterdir()] == ["VideoCaptioner"]
 
 
+def test_cleanup_update_cache_keeps_highest_newer_archive_when_requested(tmp_path: Path):
+    update_dir = tmp_path / "cache_update"
+    update_dir.mkdir()
+    (update_dir / "VideoCaptioner-2.0.1.zip").write_bytes(b"current")
+    (update_dir / "VideoCaptioner-2.0.3.zip").write_bytes(b"older-newer")
+    (update_dir / "VideoCaptioner-2.0.5.zip").write_bytes(b"newest")
+    (update_dir / "VideoCaptioner-2.0.5.zip.part").write_bytes(b"part")
+    (update_dir / "apply_update_99.cmd").write_text("@echo off", encoding="utf-8")
+
+    removed = cleanup_update_cache(update_dir, keep_newer_than="2.0.1")
+    assert removed == 3
+    remaining = sorted(p.name for p in update_dir.iterdir())
+    assert remaining == ["VideoCaptioner-2.0.5.zip", "VideoCaptioner-2.0.5.zip.part"]
+
+
+def test_consume_update_error_reads_and_deletes_once(tmp_path: Path):
+    from videocaptioner.core.update.lifecycle import consume_update_error
+
+    assert consume_update_error(tmp_path) == ""
+    err = tmp_path / installer.UPDATE_ERROR_FILENAME
+    err.write_text("swap_failed:target_locked_or_permission_denied\n", encoding="utf-8")
+    assert consume_update_error(tmp_path) == "swap_failed:target_locked_or_permission_denied"
+    assert not err.exists()
+    assert consume_update_error(tmp_path) == ""
+
+
 def test_crash_marker_scrubs_secrets_and_consumes_once(tmp_path: Path):
     try:
         raise RuntimeError("boom with key sk-supersecret123456 and pk-abcdefgh1234567890")
@@ -107,13 +133,19 @@ def test_crash_marker_scrubs_secrets_and_consumes_once(tmp_path: Path):
     assert consume_pending_crash(tmp_path) is None
 
 
+_HELD_QAPP = None
+
+
 def test_single_instance_guard_blocks_duplicate_and_signals_primary():
+    global _HELD_QAPP
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication
 
     from videocaptioner.ui.common.single_instance import SingleInstanceGuard
 
+    # 持有进程级强引用，防止测试返回后 GC 销毁 QApplication 连带破坏跨模块 Qt 单例（如 SettingField / qconfig）。
     app = QApplication.instance() or QApplication([])
+    _HELD_QAPP = app
     key = f"vc-test-{uuid.uuid4().hex[:10]}"
     primary = SingleInstanceGuard(key)
     secondary = SingleInstanceGuard(key)

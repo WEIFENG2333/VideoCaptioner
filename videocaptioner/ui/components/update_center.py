@@ -40,6 +40,7 @@ class UpdateCenter(QObject):
         on_install: Callable[[str], None],
         *,
         blocked: str | None = None,
+        auto_download: bool = True,
         parent: QObject | None = None,
     ):
         super().__init__(parent)
@@ -47,6 +48,7 @@ class UpdateCenter(QObject):
         self.blocked = blocked  # 非空=当前版本被后端封禁，文案直接展示
         # 能自更新且有本平台资产才走应用内下载，否则一律「前往下载页」
         self.self_update = can_self_update() and info is not None
+        self._auto_download = auto_download
         self._dest_dir = Path(dest_dir)
         self._on_install = on_install
         self.state = "available"
@@ -58,8 +60,8 @@ class UpdateCenter(QObject):
     # ---- 流程 ----
 
     def start(self) -> None:
-        """发现新版本后的入口：能自更新就立即静默后台下载，下载完侧栏一键可装。"""
-        if self.self_update:
+        """发现新版本后的入口：能自更新且未被上次换装失败熔断时，静默后台下载，下载完侧栏一键可装。"""
+        if self.self_update and self._auto_download:
             self.start_download()
 
     def start_download(self) -> None:

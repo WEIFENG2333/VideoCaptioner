@@ -34,11 +34,13 @@ from PyQt5.QtCore import (
     QEvent,
     QModelIndex,
     QObject,
+    QRect,
+    QSize,
     Qt,
     QTimer,
     pyqtSignal,
 )
-from PyQt5.QtGui import QColor
+from PyQt5.QtGui import QColor, QFontMetrics
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -50,6 +52,7 @@ from PyQt5.QtWidgets import (
     QStackedWidget,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -353,14 +356,70 @@ class SubtitleTableModel(QAbstractTableModel):
 # ---------------------------------------------------------------------------
 
 
+_DEFAULT_ROW_HEIGHT = 54
+_CELL_PADDING = 14
+_ROW_VERTICAL_PADDING = 16
+
+
 class SubtitleTableView(QTableView):
-    """带悬浮行高亮的表格视图（专业编辑器的基础体验）。"""
+    """带悬浮行高亮与按需自适应行高的表格视图（专业编辑器的基础体验）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._hover_row = -1
         self._dbl_global = None  # 最近一次双击的全局坐标，供行内编辑器定位光标
         self.setMouseTracking(True)
+        # 拖动窗口或折叠设置栏时合并连续的列宽变化，避免每次增量更新都重排整张表。
+        self._resize_rows = QTimer(self)
+        self._resize_rows.setSingleShot(True)
+        self._resize_rows.timeout.connect(self.syncMultilineRowHeights)
+        self.horizontalHeader().sectionResized.connect(self._on_column_resized)
+
+    def _on_column_resized(self, column: int, _old: int, _new: int) -> None:
+        if column >= 2 and self.model() is not None and self.model().rowCount():
+            self._resize_rows.start(120)
+
+    def syncMultilineRowHeights(self) -> None:
+        """仅为含换行或可能折行的字幕行调整行高，兼顾多行显示与千行大表流畅度。"""
+        model = self.model()
+        if model is None:
+            return
+        row_count = model.rowCount()
+        if row_count == 0:
+            return
+        w2 = max(40, self.columnWidth(2) - 2 * _CELL_PADDING)
+        w3 = max(40, self.columnWidth(3) - 2 * _CELL_PADDING)
+        fm = QFontMetrics(self.font())
+        # 保守单行字符上限：按等宽全角估算，低于此长度且无换行的纯单行无需走折行测算
+        char_px = max(14, fm.height())
+        lim2 = max(10, w2 // char_px)
+        lim3 = max(10, w3 // char_px)
+        flags = int(Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap)  # type: ignore[arg-type]
+
+        self.setUpdatesEnabled(False)
+        try:
+            for row in range(row_count):
+                t2 = model.index(row, 2).data() or ""
+                t3 = model.index(row, 3).data() or ""
+                need2 = ("\n" in t2) or (len(t2) > lim2)
+                need3 = ("\n" in t3) or (len(t3) > lim3)
+                if not need2 and not need3:
+                    if self.rowHeight(row) != _DEFAULT_ROW_HEIGHT:
+                        self.setRowHeight(row, _DEFAULT_ROW_HEIGHT)
+                    continue
+                height = _DEFAULT_ROW_HEIGHT
+                if need2:
+                    h2 = fm.boundingRect(QRect(0, 0, w2, 10000), flags, t2).height() + _ROW_VERTICAL_PADDING
+                    if h2 > height:
+                        height = h2
+                if need3:
+                    h3 = fm.boundingRect(QRect(0, 0, w3, 10000), flags, t3).height() + _ROW_VERTICAL_PADDING
+                    if h3 > height:
+                        height = h3
+                if self.rowHeight(row) != height:
+                    self.setRowHeight(row, height)
+        finally:
+            self.setUpdatesEnabled(True)
 
     def hoverRow(self) -> int:
         return self._hover_row
@@ -423,6 +482,17 @@ class SubtitleEditDelegate(QStyledItemDelegate):
     def __init__(self, view: SubtitleTableView):
         super().__init__(view)
         self._view = view
+
+    def sizeHint(self, option, index):
+        if index.column() < 2:
+            return QSize(option.rect.width(), _DEFAULT_ROW_HEIGHT)
+        # Qt 计算折行高度时没有扣除样式表里的左右留白
+        option = QStyleOptionViewItem(option)
+        option.rect.adjust(_CELL_PADDING, 0, -_CELL_PADDING, 0)
+        hint = super().sizeHint(option, index)
+        if hint.height() < _DEFAULT_ROW_HEIGHT:
+            hint.setHeight(_DEFAULT_ROW_HEIGHT)
+        return hint
 
     def paint(self, painter, option, index):
         if (
@@ -661,14 +731,15 @@ class SubtitleTablePanel(WorkbenchPanel):
             Qt.AlignLeft | Qt.AlignVCenter  # type: ignore[arg-type]
         )
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(54)
+        self.table.verticalHeader().setDefaultSectionSize(_DEFAULT_ROW_HEIGHT)
+        self.table.verticalHeader().setMinimumSectionSize(_DEFAULT_ROW_HEIGHT)
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(
             QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
         )
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.table.setWordWrap(False)
+        self.table.setWordWrap(True)
         self.table.setFrameShape(QFrame.NoFrame)
         self.stack.addWidget(self.table)
         self.bodyLayout.addWidget(self.stack, 1)
@@ -730,7 +801,7 @@ class SubtitleTablePanel(WorkbenchPanel):
                 outline: none;
             }}
             QTableView#subtitleTable::item {{
-                padding: 0 14px;
+                padding: 0 {_CELL_PADDING}px;
                 border-bottom: 1px solid {palette.line_soft};
                 border-right: 1px solid {palette.line_soft};
             }}
@@ -1153,6 +1224,7 @@ class SubtitleInterface(QWidget):
         self.model.replace_all(asr_data.to_json())
         self.tablePanel.setFile(Path(file_path).name, loaded=True)
         self._apply_state(PageState.READY)
+        self.tablePanel.table.syncMultilineRowHeights()
 
     def _reset_to_empty(self):
         """清空当前字幕、回到初始空态：报错或完成后可一键重来（处理中先取消再清）。"""

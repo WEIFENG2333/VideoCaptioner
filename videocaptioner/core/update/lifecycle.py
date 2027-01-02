@@ -9,15 +9,22 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from videocaptioner.core.update.installer import BACKUP_SUFFIX, STAGING_PREFIX
+from videocaptioner.core.update.installer import (
+    BACKUP_SUFFIX,
+    STAGING_PREFIX,
+    UPDATE_ERROR_FILENAME,
+)
 from videocaptioner.core.utils.cache import get_version_state_cache
 from videocaptioner.core.utils.logger import setup_logger
 
 logger = setup_logger("update_lifecycle")
+
+_UPDATE_ARCHIVE_RE = re.compile(r"^VideoCaptioner-v?(\d+(?:\.\d+)+)\.zip(?:\.part)?$")
 
 _KEY_LAST_VERSION = "last_launched_version"
 _KEY_PENDING_PREV = "pending_prev_version"
@@ -102,16 +109,65 @@ def clear_pending_prev_version(*, cache=None) -> None:
     store.delete(_KEY_PENDING_PREV)
 
 
+def _parse_semver(version: str) -> tuple[int, ...] | None:
+    cleaned = version.strip().lstrip("vV").split("-", 1)[0].split("+", 1)[0]
+    parts = cleaned.split(".")
+    if not parts or not all(p.isdigit() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+def consume_update_error(update_dir: Path) -> str:
+    """读取并清除上次自更新替换失败留下的错误标记（若有），避免静默陷入循环下载。"""
+    err_file = update_dir / UPDATE_ERROR_FILENAME
+    if not err_file.is_file():
+        return ""
+    try:
+        text = err_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        text = "swap_failed"
+    try:
+        err_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return text or "swap_failed"
+
+
 def cleanup_update_cache(
     update_dir: Path,
     *,
     install_parent: Path | None = None,
     keep_part: bool = False,
+    keep_newer_than: str | None = None,
 ) -> int:
-    """清理已完成或中断残留的更新包与临时目录，返回删除条目数。"""
+    """清理已完成或中断残留的更新包与临时目录，返回删除条目数。
+
+    传入 ``keep_newer_than``（通常为当前运行版本）时，会保留比当前版本更新的
+    ``VideoCaptioner-<ver>.zip``（或其 ``.part`` 断点续传文件）中的最高版本，
+    避免用户未重启安装就再次打开应用时反复重下 ~200MB 更新包。
+    """
     removed = 0
+    keep_names: set[str] = set()
+    min_ver = _parse_semver(keep_newer_than) if keep_newer_than else None
+    if min_ver is not None and update_dir.is_dir():
+        newer_entries: list[tuple[tuple[int, ...], str]] = []
+        for entry in update_dir.iterdir():
+            if not entry.is_file():
+                continue
+            m = _UPDATE_ARCHIVE_RE.match(entry.name)
+            if not m:
+                continue
+            ver = _parse_semver(m.group(1))
+            if ver is not None and ver > min_ver:
+                newer_entries.append((ver, entry.name))
+        if newer_entries:
+            highest = max(ver for ver, _ in newer_entries)
+            keep_names = {name for ver, name in newer_entries if ver == highest}
+
     if update_dir.is_dir():
         for entry in list(update_dir.iterdir()):
+            if entry.name in keep_names:
+                continue
             if keep_part and entry.name.endswith(".part"):
                 continue
             try:

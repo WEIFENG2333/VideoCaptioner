@@ -142,20 +142,16 @@ class SubtitleThread(WorkerThread):
 
             asr_data = ASRData.from_subtitle_file(self.task.subtitle_path)
 
-            # 1. 需要断句时先拆成字词级时间戳
-            if config.need_split and not asr_data.is_word_timestamp():
-                asr_data.split_to_word_segments()
-                self.update_all.emit(asr_data.to_json())
-            self.checkpoint()
+            # 1. 先检查 LLM 就绪态：无 LLM 时对已按句切好且未超长的普通字幕保留原句界，
+            #    避免拆成假词流后再经规则断句误合并/丢标点；字词级 ASR 与超长段仍走规则断句。
+            from videocaptioner.core.split.split import should_split_without_llm
 
-            # 2. 验证 LLM：校正或 LLM 翻译强依赖 LLM；仅断句时若有完整 LLM 配置则用 LLM，
-            # 未配置时允许降级走规则断句，不阻断免费 Bing/Google 翻译流程。
             llm_ready = self._has_llm_credentials(config)
             if self._requires_llm(config):
                 self.progress.emit(2, tr("t_subtitle.status.verifying_llm"))
                 _setup_llm_environment(config)
                 llm_ready = True
-            elif asr_data.is_word_timestamp() and llm_ready:
+            elif (config.need_split or asr_data.is_word_timestamp()) and llm_ready:
                 self.progress.emit(2, tr("t_subtitle.status.verifying_llm"))
                 try:
                     _setup_llm_environment(config)
@@ -164,7 +160,20 @@ class SubtitleThread(WorkerThread):
                     llm_ready = False
             self.checkpoint()
 
-            # 3. 字词级字幕重新断句
+            # 2. 需要断句时按需拆成字词级时间戳并执行断句
+            want_split = config.need_split and (
+                llm_ready
+                or should_split_without_llm(
+                    asr_data,
+                    max_word_count_cjk=config.max_word_count_cjk,
+                    max_word_count_english=config.max_word_count_english,
+                )
+            )
+            if want_split and not asr_data.is_word_timestamp():
+                asr_data.split_to_word_segments()
+                self.update_all.emit(asr_data.to_json())
+            self.checkpoint()
+
             if asr_data.is_word_timestamp():
                 asr_data = self._split_stage(asr_data, config, use_llm=llm_ready)
             self.checkpoint()

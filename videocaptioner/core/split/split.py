@@ -88,6 +88,31 @@ def preprocess_segments(
     return new_segments
 
 
+def should_split_without_llm(
+    asr_data: ASRData,
+    *,
+    max_word_count_cjk: int = MAX_WORD_COUNT_CJK,
+    max_word_count_english: int = MAX_WORD_COUNT_ENGLISH,
+) -> bool:
+    """无 LLM 凭证时判断是否仍需执行规则断句。
+
+    - 字词级时间戳（ASR 原始词流）必须经规则断句组合成可读字幕行；
+    - 已按句切分好的普通字幕若每条都在字数上限内，再拆成假词流按 500ms 间隔重拼
+      只会破坏原有句界并丢掉标点，因此保留原句界；
+    - 若存在超长整段（如 Fun-ASR / Whisper-API 返回的整段长句），仍走规则切分。
+    """
+    if asr_data.is_word_timestamp():
+        return True
+    for seg in asr_data.segments:
+        text = seg.text.strip()
+        if not text:
+            continue
+        limit = max_word_count_cjk if is_mainly_cjk(text) else max_word_count_english
+        if count_words(text) > limit:
+            return True
+    return False
+
+
 class SubtitleSplitter:
     """字幕智能分割器
 
