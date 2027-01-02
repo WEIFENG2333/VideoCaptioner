@@ -13,6 +13,11 @@ _BRACKET_SPEAKER_RE = re.compile(r"^\s*[\[\(【](?P<speaker>[^\]\)】]{1,40})[\]
 _COLON_SPEAKER_RE = re.compile(r"^\s*(?P<speaker>[\w\u4e00-\u9fff ._-]{1,40})\s*[:：]\s*(?P<text>.+)$", re.S)
 
 
+def _is_speakable(text: str) -> bool:
+    """过滤纯标点/符号/空白字幕（如 '...'、'♪'、'——'），避免 TTS 引擎返回 NoAudioReceived 中断整段配音。"""
+    return any(ch.isalnum() for ch in text)
+
+
 def load_dubbing_segments(path: str, *, text_track: str = "auto") -> list[DubbingSegment]:
     """Load SRT/ASS/VTT/JSON subtitles and extract optional speaker labels.
 
@@ -35,14 +40,15 @@ def load_dubbing_segments(path: str, *, text_track: str = "auto") -> list[Dubbin
     for index, seg in enumerate(asr_data.segments, 1):
         raw_text = _select_text(seg.text, seg.translated_text, text_track)
         speaker, text = split_speaker(raw_text)
-        if text.strip():
+        cleaned = text.strip()
+        if cleaned and _is_speakable(cleaned):
             segments.append(
                 DubbingSegment(
                     index=index,
                     start_ms=seg.start_time,
                     end_ms=seg.end_time,
                     speaker=speaker,
-                    text=text.strip(),
+                    text=cleaned,
                 )
             )
     return segments
@@ -89,7 +95,7 @@ def _from_json(data: Any, text_track: str) -> list[DubbingSegment]:
             text = raw_text.strip()
         else:
             speaker, text = split_speaker(raw_text)
-        if not text:
+        if not text or not _is_speakable(text):
             continue
         segments.append(
             DubbingSegment(

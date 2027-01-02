@@ -136,6 +136,10 @@ def resolve_dubbing_settings(
 
     selected = get_dubbing_preset(preset)
     default = get_dubbing_preset("edge-cn-female")
+    # 显式传入非默认 provider（如 --provider siliconflow）而 preset 仍停留在默认 edge preset 时，
+    # 忽略不匹配的 preset，避免旧提供商音色覆盖新提供商参数；反之显式选非默认 preset 仍覆盖默认 edge 字段。
+    if provider and provider != default.provider and provider != selected.provider:
+        return resolved
     defaults = {
         "provider": default.provider,
         "api_base": default.api_base,

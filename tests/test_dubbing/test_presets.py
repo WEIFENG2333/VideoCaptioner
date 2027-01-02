@@ -106,3 +106,18 @@ def test_siliconflow_post_speech_fails_fast_on_400(monkeypatch):
     with pytest.raises(ValueError, match="Invalid voice"):
         synth._post_speech({"model": "m", "input": "hi", "voice": "bad"})
     assert calls == 1
+
+
+def test_explicit_siliconflow_provider_not_overridden_by_default_edge_preset():
+    from videocaptioner.core.dubbing.config_builder import build_dubbing_config
+
+    cfg = build_dubbing_config(
+        provider="siliconflow",
+        preset="edge-cn-female",
+        api_key="sk-test",
+        model="FunAudioLLM/CosyVoice2-0.5B",
+        voice="alex",
+    )
+    assert cfg.provider == "siliconflow"
+    assert cfg.model == "FunAudioLLM/CosyVoice2-0.5B"
+    assert cfg.voice == "FunAudioLLM/CosyVoice2-0.5B:alex"

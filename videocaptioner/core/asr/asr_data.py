@@ -1,3 +1,4 @@
+import html
 import json
 import math
 import os
@@ -47,6 +48,21 @@ def handle_long_path(path: str) -> str:
     ):
         return rf"\\?\{os.path.abspath(path)}"
     return path
+
+
+def _read_subtitle_text(file_path: Path) -> str:
+    """读取字幕文本，兼容 UTF-8 / UTF-8 BOM / UTF-16 LE&BE / GB18030 / Big5 / Shift-JIS。"""
+    raw = file_path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig")
+    for encoding in ("utf-8", "gb18030", "big5", "shift_jis"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 
 class ASRDataSeg:
@@ -551,10 +567,7 @@ class ASRData:
         if not file_path_obj.exists():
             raise FileNotFoundError(f"File not found: {file_path_obj}")
 
-        try:
-            content = file_path_obj.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError:
-            content = file_path_obj.read_text(encoding="gbk")
+        content = _read_subtitle_text(file_path_obj)
 
         suffix = file_path_obj.suffix.lower()
 
@@ -608,19 +621,22 @@ class ASRData:
             ASRData instance
         """
         segments = []
-        # Split by blank lines, skip the WEBVTT header block
-        blocks = vtt_str.strip().split("\n\n")
-        # Find first block after header (skip WEBVTT line and any NOTE/STYLE blocks)
+        # Normalize CRLF/CR so callers passing raw Windows strings also split cleanly
+        normalized = vtt_str.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+        blocks = re.split(r"\n\s*\n", normalized.strip())
         content = []
-        header_done = False
         for block in blocks:
             stripped = block.strip()
-            if not header_done:
-                if stripped.startswith("WEBVTT") or stripped.startswith("NOTE") or stripped.startswith("STYLE"):
-                    continue
-                header_done = True
-            if stripped:
-                content.append(stripped)
+            if not stripped:
+                continue
+            first_line = stripped.split("\n", 1)[0].strip()
+            if (
+                first_line.startswith("WEBVTT")
+                or first_line == "NOTE"
+                or first_line.startswith(("NOTE ", "NOTE\t", "STYLE", "REGION"))
+            ):
+                continue
+            content.append(stripped)
 
         # Support both HH:MM:SS.mmm and MM:SS.mmm (VTT allows omitting hours)
         timestamp_pattern = re.compile(
@@ -659,12 +675,12 @@ class ASRData:
             )
 
             text_line = "\n".join(lines[text_start:])
-            # Remove VTT inline tags: timestamps, <c>, <b>, <i>, <u>, <ruby>, etc.
+            # Remove VTT inline tags: timestamps, <c>, <v>, <b>, <i>, <u>, <ruby>, etc.
             cleaned_text = re.sub(r"<\d{2}:\d{2}:\d{2}\.\d{3}>", "", text_line)
             cleaned_text = re.sub(r"</?[a-zA-Z][^>]*>", "", cleaned_text)
-            cleaned_text = cleaned_text.strip()
+            cleaned_text = html.unescape(cleaned_text).replace("\xa0", " ").strip()
 
-            if cleaned_text and cleaned_text != " ":
+            if cleaned_text:
                 segments.append(ASRDataSeg(cleaned_text, start_time, end_time))
 
         return ASRData(segments)

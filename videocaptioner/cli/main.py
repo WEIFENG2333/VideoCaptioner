@@ -704,6 +704,9 @@ def _build_cli_overrides(args: argparse.Namespace) -> dict:
         _set("dubbing.model", dub_model if dub_model is not None else "")
         _set("dubbing.api_base", dub_api_base if dub_api_base is not None else "")
     else:
+        if dub_provider is not None:
+            # 命令行显式切 --provider 而未传 --preset 时，清空默认 preset 避免旧提供商音色反盖
+            _set("dubbing.preset", "")
         _set("dubbing.provider", dub_provider)
         _set("dubbing.voice", dub_voice)
         _set("dubbing.model", dub_model)
