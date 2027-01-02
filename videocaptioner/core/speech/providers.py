@@ -47,6 +47,7 @@ class EdgeTTSSpeechSynthesizer:
     """
 
     DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural"
+    MAX_RETRIES = 3
 
     def __init__(self, config: SpeechProviderConfig):
         self.config = config
@@ -57,19 +58,52 @@ class EdgeTTSSpeechSynthesizer:
         voice = request.voice or self.config.default_voice or self.DEFAULT_VOICE
         path = Path(request.output_path).with_suffix(".mp3")
         path.parent.mkdir(parents=True, exist_ok=True)
-        asyncio.run(self._save(request.text, voice, path))
-        if not path.exists() or path.stat().st_size <= 0:
-            raise ValueError("Edge TTS returned an empty audio file")
-        return SynthesisResult(
-            output_path=str(path),
-            voice=voice,
-            format="mp3",
-            provider_metadata={
-                "rate": self._edge_rate(),
-                "volume": self._edge_volume(),
-                "pitch": "+0Hz",
-            },
-        )
+        last_exc: Exception | None = None
+        for attempt in range(1, self.MAX_RETRIES + 1):
+            try:
+                asyncio.run(self._save(request.text, voice, path))
+                if not path.exists() or path.stat().st_size <= 0:
+                    raise ValueError("Edge TTS returned an empty audio file")
+                return SynthesisResult(
+                    output_path=str(path),
+                    voice=voice,
+                    format="mp3",
+                    provider_metadata={
+                        "rate": self._edge_rate(),
+                        "volume": self._edge_volume(),
+                        "pitch": "+0Hz",
+                    },
+                )
+            except Exception as exc:
+                last_exc = exc
+                path.unlink(missing_ok=True)
+                if attempt < self.MAX_RETRIES and self._is_retryable(exc):
+                    delay = 0.8 * attempt
+                    logger.warning(
+                        "Edge TTS 第 %d/%d 次失败（%s），%.1fs 后重试",
+                        attempt,
+                        self.MAX_RETRIES,
+                        type(exc).__name__,
+                        delay,
+                    )
+                    time.sleep(delay)
+                    continue
+                if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+                    raise TimeoutError(
+                        "Edge TTS 在线语音合成超时（微软语音服务响应超时，请检查网络后重试）"
+                    ) from exc
+                raise
+        assert last_exc is not None
+        raise last_exc
+
+    @staticmethod
+    def _is_retryable(exc: Exception) -> bool:
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError, OSError)):
+            return True
+        if isinstance(exc, ValueError) and "empty audio file" in str(exc).lower():
+            return True
+        mod = type(exc).__module__
+        return mod.startswith("aiohttp") or mod.startswith("edge_tts")
 
     async def _save(self, text: str, voice: str, path: Path) -> None:
         communicate = edge_tts.Communicate(

@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Optional
 
@@ -49,6 +50,7 @@ from PyQt5.QtGui import (
     QPen,
     QPixmap,
     QRadialGradient,
+    QTextOption,
 )
 from PyQt5.QtWidgets import (
     QFrame,
@@ -57,6 +59,8 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QScrollArea,
+    QSizePolicy,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -1153,12 +1157,16 @@ class ErrorCard(QFrame):
     """错误卡：danger_soft 底 + danger 描边 + 可选标题 + 可选中正文。
 
     转录/字幕/合成/任务创建四页统一用它（过去各页一份 QSS 复制，边框透明度/
-    内边距/字号各自漂移）。全自绘圆角；正文可选中复制，方便用户反馈。
+    内边距/字号各自漂移）。全自绘圆角；正文使用只读无边框 QTextEdit +
+    WrapAtWordBoundaryOrAnywhere，超长无空格路径也能在面板内安全断行，绝不把
+    右侧面板或滚动区横向撑爆，且鼠标选中复制保留原始纯文本。
     """
 
     def __init__(self, text: str = "", title: Optional[str] = None, parent=None):
         super().__init__(parent)
         self.setObjectName("wbErrorCard")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+        self._raw_text = text
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(7)
@@ -1166,21 +1174,47 @@ class ErrorCard(QFrame):
         if title is not None:
             self.titleLabel = QLabel(title, self)
             self.titleLabel.setObjectName("wbErrorTitle")
+            self.titleLabel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             apply_font(self.titleLabel, 15, 820)
             layout.addWidget(self.titleLabel)
-        self.messageLabel = QLabel(text, self)
+        self.messageLabel = QTextEdit(self)
         self.messageLabel.setObjectName("wbErrorMessage")
-        self.messageLabel.setWordWrap(True)
-        self.messageLabel.setTextInteractionFlags(Qt.TextSelectableByMouse)  # type: ignore[arg-type]
+        self.messageLabel.setReadOnly(True)
+        self.messageLabel.setFrameShape(QFrame.NoFrame)
+        self.messageLabel.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore[arg-type]
+        self.messageLabel.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # type: ignore[arg-type]
+        self.messageLabel.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.messageLabel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.messageLabel.viewport().setAutoFillBackground(False)
+        self.messageLabel.document().setDocumentMargin(0)
         apply_font(self.messageLabel, 14, 720)
+        self.messageLabel.setPlainText(text)
         layout.addWidget(self.messageLabel)
         self.syncStyle()
+        self._update_message_height()
 
     def setText(self, text: str):
-        self.messageLabel.setText(text)
+        self._raw_text = text
+        self.messageLabel.setPlainText(text)
+        self._update_message_height()
 
     def text(self) -> str:
-        return self.messageLabel.text()
+        return self._raw_text
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_message_height()
+
+    def _update_message_height(self) -> None:
+        if not self._raw_text:
+            self.messageLabel.setFixedHeight(0)
+            return
+        avail = max(80, self.width() - 32)
+        doc = self.messageLabel.document()
+        doc.setTextWidth(avail)
+        height = max(20, math.ceil(doc.size().height()) + 2)
+        if self.messageLabel.height() != height:
+            self.messageLabel.setFixedHeight(height)
 
     def paintEvent(self, event):
         palette = app_palette()
@@ -1192,7 +1226,10 @@ class ErrorCard(QFrame):
         css = "QFrame#wbErrorCard { background: transparent; border: none; }"
         if self.titleLabel is not None:
             css += f" QLabel#wbErrorTitle {{ color: {palette.text}; background: transparent; }}"
-        css += f" QLabel#wbErrorMessage {{ color: {palette.danger_fg}; background: transparent; }}"
+        css += (
+            f" QTextEdit#wbErrorMessage {{ color: {palette.danger_fg};"
+            " background: transparent; border: none; padding: 0px; }"
+        )
         self.setStyleSheet(css)
         self.update()
 

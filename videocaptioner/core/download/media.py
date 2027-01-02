@@ -45,7 +45,7 @@ def sanitize_filename(name: str, replacement: str = "_") -> str:
     sanitized = re.sub(r"[\x00-\x1f]", "", sanitized).rstrip(" .")
     if len(sanitized) > 255:
         base, ext = os.path.splitext(sanitized)
-        sanitized = base[: 255 - len(ext)] + ext
+        sanitized = (base[: 255 - len(ext)].rstrip(" .") + ext).rstrip(" .")
     if os.path.splitext(sanitized)[0].upper() in _WINDOWS_RESERVED:
         sanitized = f"{sanitized}_"
     return sanitized or "media"

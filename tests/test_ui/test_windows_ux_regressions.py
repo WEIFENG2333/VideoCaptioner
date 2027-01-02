@@ -221,3 +221,135 @@ def test_live_caption_error_action_is_focusable_button_and_only_for_missing_voxg
 
     iface.close()
     iface.deleteLater()
+
+
+def test_subtitle_interface_preserves_original_ass_file_and_keeps_all_segments(
+    app, tmp_path, monkeypatch
+):
+    """VC-0043: 导入 .ass 点运行绝不能把 SRT 写回原 .ass 文件，且下游能完整读到全部字幕。"""
+    from videocaptioner.core.asr.asr_data import ASRData
+
+    ass_content = (
+        "[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,神师请留步\n"
+        "Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,前辈多谢指教\n"
+    )
+    ass_file = tmp_path / "episode1.ass"
+    ass_file.write_text(ass_content, encoding="utf-8")
+
+    monkeypatch.setattr(cfg.need_split, "value", False)
+    monkeypatch.setattr(cfg.need_optimize, "value", False)
+    monkeypatch.setattr(cfg.need_translate, "value", False)
+
+    captured = {}
+
+    def fake_start(task, custom_prompt):
+        captured["task"] = task
+        return False
+
+    iface = SubtitleInterface()
+    monkeypatch.setattr(iface.controller, "start_processing", fake_start)
+    iface.load_subtitle_file(str(ass_file))
+    assert iface.model.rowCount() == 2
+
+    # 模拟用户在表格编辑过第一行后再点运行
+    first_key = next(iter(iface.model.raw().keys()))
+    iface.model.raw()[first_key]["original_subtitle"] = "神师请留步！"
+
+    iface._start_processing()
+
+    # 原 .ass 文件必须丝毫未动，不能被覆写成 SRT
+    assert ass_file.read_text(encoding="utf-8") == ass_content
+    task = captured["task"]
+    assert Path(task.output_path).parent == tmp_path
+    assert Path(task.subtitle_path) != ass_file
+    assert Path(task.subtitle_path).suffix == ".json"
+
+    loaded = ASRData.from_subtitle_file(task.subtitle_path)
+    assert [seg.text for seg in loaded.segments] == ["神师请留步！", "前辈多谢指教"]
+
+    iface.close()
+    iface.deleteLater()
+
+
+def test_settings_page_switching_does_not_trigger_quadratic_style_storm(app, monkeypatch):
+    """#1244: 切换设置分类页不得触发 SettingsGroup 的 O(N^2) setStyleSheet 重算风暴。"""
+    from videocaptioner.ui.components.settings_controls import SettingRow, SettingsGroup
+
+    _stub_main_window_startup(monkeypatch)
+    window = MainWindow()
+    dialog = window.settingsDialog
+    dialog.show()
+    app.processEvents()
+
+    calls = {"edges": 0, "row_sync": 0, "row_style": 0}
+    orig_edges = SettingsGroup._refresh_row_edges
+    orig_sync = SettingRow.syncStyle
+    orig_style = SettingRow._apply_row_style
+
+    def count_edges(self):
+        calls["edges"] += 1
+        return orig_edges(self)
+
+    def count_sync(self):
+        calls["row_sync"] += 1
+        return orig_sync(self)
+
+    def count_style(self):
+        calls["row_style"] += 1
+        return orig_style(self)
+
+    monkeypatch.setattr(SettingsGroup, "_refresh_row_edges", count_edges)
+    monkeypatch.setattr(SettingRow, "syncStyle", count_sync)
+    monkeypatch.setattr(SettingRow, "_apply_row_style", count_style)
+
+    pages = ("llm", "translate-service", "translate", "dubbing", "live-caption", "transcribe")
+    for key in pages:
+        dialog.settingInterface.setCurrentPage(key)
+        app.processEvents()
+
+    assert calls["row_sync"] == 0, f"Unexpected row syncStyle storm on page switch: {calls}"
+    assert calls["row_style"] == 0, f"Unexpected row setStyleSheet storm on page switch: {calls}"
+
+    # 二次切换不应再触发任何边线重算
+    calls["edges"] = 0
+    for key in pages:
+        dialog.settingInterface.setCurrentPage(key)
+        app.processEvents()
+    assert calls["edges"] == 0, f"Unexpected edge recomputes on repeat page switch: {calls}"
+
+    window.close()
+    window.deleteLater()
+
+
+def test_error_card_wraps_long_unbreakable_path_without_widening_panel(app):
+    """#1244: 超长无空格路径报错不得把右侧合成面板或内部卡片撑出边界。"""
+    from videocaptioner.config import RESOURCE_PATH
+    from videocaptioner.ui import i18n
+
+    i18n.init(RESOURCE_PATH / "i18n", "zh_Hans")
+    vs = VideoSynthesisInterface()
+    vs.resize(1020, 680)
+    vs.show()
+    app.processEvents()
+
+    panel = vs.generatePanel
+    vp_before = panel.bodyScroll.viewport().width()
+    host_before = panel.bodyScroll.widget().width()
+    long_error = (
+        "无法获取视频画面分辨率（该文件可能为纯音频或缺少视频轨）："
+        "D:/Tools/PiggyLyrics-windows-x64-cuda/data/stems/"
+        "8aff2466db25b246_bs_roformer_karaoke/vocals.wav"
+    )
+    panel.setError(long_error)
+    app.processEvents()
+
+    assert panel.errorCard.text() == long_error
+    assert panel.bodyScroll.widget().width() <= vp_before + 2
+    assert panel.bodyScroll.widget().width() == host_before
+    assert panel.errorCard.width() < panel.width()
+    assert panel.subtitleCard.width() < panel.width()
+
+    vs.close()
+    vs.deleteLater()

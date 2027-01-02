@@ -552,7 +552,7 @@ class ASRData:
             raise FileNotFoundError(f"File not found: {file_path_obj}")
 
         try:
-            content = file_path_obj.read_text(encoding="utf-8")
+            content = file_path_obj.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:
             content = file_path_obj.read_text(encoding="gbk")
 
@@ -747,9 +747,7 @@ class ASRData:
             ASRData instance
         """
         segments = []
-        ass_time_pattern = re.compile(
-            r"Dialogue: \d+,(\d+:\d{2}:\d{2}\.\d{2}),(\d+:\d{2}:\d{2}\.\d{2}),(.*?),.*?,\d+,\d+,\d+,.*?,(.*?)$"
-        )
+        ass_ts_re = re.compile(r"^\d+:\d{2}:\d{2}\.\d{2}$")
 
         def parse_ass_time(time_str: str) -> int:
             """Convert ASS timestamp to milliseconds"""
@@ -768,43 +766,52 @@ class ASRData:
         has_translation = has_default and has_secondary
         temp_segments = {}
 
-        for line in ass_str.splitlines():
-            if line.startswith("Dialogue:"):
-                match = ass_time_pattern.match(line)
-                if match:
-                    start_time = parse_ass_time(match.group(1))
-                    end_time = parse_ass_time(match.group(2))
-                    style = match.group(3).strip()
-                    text = match.group(4)
+        for raw_line in ass_str.splitlines():
+            line = raw_line.lstrip()
+            if not line.startswith("Dialogue:"):
+                continue
+            body = line.split(":", 1)[1].strip()
+            # Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            parts = body.split(",", 9)
+            if len(parts) < 10:
+                continue
+            start_str = parts[1].strip()
+            end_str = parts[2].strip()
+            if not (ass_ts_re.match(start_str) and ass_ts_re.match(end_str)):
+                continue
+            start_time = parse_ass_time(start_str)
+            end_time = parse_ass_time(end_str)
+            style = parts[3].strip()
+            text = parts[9]
 
-                    text = re.sub(r"\{[^}]*\}", "", text)
-                    text = text.replace("\\N", "\n")
-                    text = text.strip()
+            text = re.sub(r"\{[^}]*\}", "", text)
+            text = text.replace("\\N", "\n").replace("\\n", "\n")
+            text = text.strip()
 
-                    if not text:
-                        continue
+            if not text:
+                continue
 
-                    if has_translation:
-                        time_key = f"{start_time}-{end_time}"
-                        if time_key in temp_segments:
-                            # Default style = original text, Secondary = translated
-                            if style == "Default":
-                                temp_segments[time_key].text = text
-                            else:
-                                temp_segments[time_key].translated_text = text
-                            segments.append(temp_segments[time_key])
-                            del temp_segments[time_key]
-                        else:
-                            segment = ASRDataSeg(
-                                text="", start_time=start_time, end_time=end_time
-                            )
-                            if style == "Default":
-                                segment.text = text
-                            else:
-                                segment.translated_text = text
-                            temp_segments[time_key] = segment
+            if has_translation:
+                time_key = f"{start_time}-{end_time}"
+                if time_key in temp_segments:
+                    # Default style = original text, Secondary = translated
+                    if style == "Default":
+                        temp_segments[time_key].text = text
                     else:
-                        segments.append(ASRDataSeg(text, start_time, end_time))
+                        temp_segments[time_key].translated_text = text
+                    segments.append(temp_segments[time_key])
+                    del temp_segments[time_key]
+                else:
+                    segment = ASRDataSeg(
+                        text="", start_time=start_time, end_time=end_time
+                    )
+                    if style == "Default":
+                        segment.text = text
+                    else:
+                        segment.translated_text = text
+                    temp_segments[time_key] = segment
+            else:
+                segments.append(ASRDataSeg(text, start_time, end_time))
 
         for segment in temp_segments.values():
             segments.append(segment)

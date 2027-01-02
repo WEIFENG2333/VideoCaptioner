@@ -47,14 +47,14 @@ class FormGroup(QWidget):
         self._refresh_separators()
 
     def eventFilter(self, watched, event):  # noqa: N802
-        if event.type() in {QEvent.Show, QEvent.Hide}:
+        if event.type() in {QEvent.ShowToParent, QEvent.HideToParent}:
             self._refresh_separators()
         return super().eventFilter(watched, event)
 
     def _refresh_separators(self) -> None:
         has_visible_before = False
         for card, separator in self._rows:
-            is_visible = card.isVisible()
+            is_visible = not card.isHidden()
             if separator is not None:
                 separator.setVisible(is_visible and has_visible_before)
             if is_visible:

@@ -667,3 +667,29 @@ class TestFromSrtBilingualDetection:
         ]
         data = ASRData.from_srt(self._srt(pairs))
         assert all(seg.translated_text for seg in data.segments)
+
+
+class TestFromAssAndBom:
+    """ASS 解析兼容（UTF-8 BOM、空边距、Marked=0、含逗号文本与双轨样式）。"""
+
+    def test_from_subtitle_file_handles_utf8_bom_ass_and_srt(self, tmp_path):
+        ass_content = (
+            "\ufeff[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\an2}第一句，带逗号\n"
+            "Dialogue: Marked=0,0:00:04.00,0:00:06.00,Default,,,,, ,第二句\\N换行\n"
+        )
+        ass_file = tmp_path / "bom.ass"
+        ass_file.write_text(ass_content, encoding="utf-8")
+        data = ASRData.from_subtitle_file(str(ass_file))
+        assert len(data.segments) == 2
+        assert data.segments[0].text == "第一句，带逗号"
+        assert data.segments[1].text == "第二句\n换行"
+
+        srt_file = tmp_path / "bom.srt"
+        srt_file.write_text(
+            "\ufeff1\n00:00:00,000 --> 00:00:02,000\n带BOM首句\n", encoding="utf-8"
+        )
+        srt_data = ASRData.from_subtitle_file(str(srt_file))
+        assert len(srt_data.segments) == 1
+        assert srt_data.segments[0].text == "带BOM首句"
