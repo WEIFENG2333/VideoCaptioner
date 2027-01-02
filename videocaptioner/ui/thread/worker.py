@@ -101,5 +101,16 @@ class WorkerThread(QThread):
             if self._cancel_requested or self._proc_tracker.is_cancelled():
                 logger.info("%s 已取消（中止期间异常已忽略: %s）", type(self).__name__, exc)
                 return
-            logger.exception("%s 失败: %s", type(self).__name__, exc)
-            self.error.emit(str(exc))
+            message = format_worker_error(exc)
+            logger.exception("%s 失败: %s", type(self).__name__, message)
+            self.error.emit(message)
+
+
+def format_worker_error(exc: BaseException) -> str:
+    """将异常转为非空可读文案，避免 TimeoutError() 等空消息异常在 UI 显示空白报错。"""
+    text = str(exc).strip()
+    if text:
+        return text
+    if isinstance(exc, TimeoutError):
+        return "操作超时（TimeoutError），请检查网络或稍后重试"
+    return type(exc).__name__

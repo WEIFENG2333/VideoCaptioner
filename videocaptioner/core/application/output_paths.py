@@ -145,8 +145,17 @@ def new_task_dir(work_dir: PathLike, source: PathLike, task_type: str) -> Path:
     """
     if task_type not in _TASK_TYPES:
         raise ValueError(f"unknown task type: {task_type!r}")
-    stem = re.sub(r'[<>:"/\\|?*\0-\x1f]', "_", Path(source).stem).strip(" .")
-    stem = stem[:_TASK_DIR_STEM_MAX] or "task"
+    # 必须先截断再 strip 末尾空格和句点：Windows 创建目录时会静默剥掉结尾空格/点，
+    # 若截断恰好落在空格上会导致 mkdir 出的目录名与拼接路径不一致（Errno 2）。
+    stem = re.sub(r'[<>:"/\\|?*\0-\x1f]', "_", Path(source).stem)
+    stem = stem.strip(" .")[:_TASK_DIR_STEM_MAX].strip(" .")
+    if stem.upper() in {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }:
+        stem = f"{stem}_"
+    stem = stem or "task"
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     root = Path(work_dir) / task_type
     candidate = root / f"{stamp}-{stem}"

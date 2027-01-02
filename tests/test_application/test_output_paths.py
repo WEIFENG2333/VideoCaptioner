@@ -147,3 +147,21 @@ class TestHelpers:
         assert op.strip_tags("video.zh-Hans") == "video"
         assert op.strip_tags("video.dubbed.subtitled") == "video"
         assert op.strip_tags("my.holiday.video") == "my.holiday.video"
+
+    def test_new_task_dir_strips_trailing_space_and_dot_after_truncation(self, tmp_path):
+        # Issue #1241: stem[:60] ended on a trailing space ("...then "), which Windows
+        # silently stripped on mkdir, causing Errno 2 when writing transcript.srt.
+        source = (
+            tmp_path
+            / "18. Retrieval-augmented generation (RAG) search first, then answer.mp4"
+        )
+        task_dir = op.new_task_dir(tmp_path, source, op.TASK_BATCH)
+        assert not task_dir.name.endswith((" ", "."))
+        assert (task_dir / "transcript.srt").parent == task_dir
+
+        dot_source = tmp_path / ("a" * 59 + ".extra_suffix.mp4")
+        dot_dir = op.new_task_dir(tmp_path, dot_source, op.TASK_TRANSCRIBE)
+        assert not dot_dir.name.endswith((" ", "."))
+
+        reserved_dir = op.new_task_dir(tmp_path, tmp_path / "CON.mp4", op.TASK_TRANSCRIBE)
+        assert not reserved_dir.name.upper().endswith("-CON")

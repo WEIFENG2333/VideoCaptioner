@@ -32,7 +32,9 @@ def _get_video_info(video_path: str) -> Tuple[int, int, float]:
     """获取视频分辨率和时长；无视频流时抛 ValueError（圆角渲染必须知道画布尺寸）。"""
     info = probe_media(video_path)
     if info is None or not info.has_video:
-        raise ValueError(f"Cannot get video resolution: {video_path}")
+        raise ValueError(
+            f"无法获取视频画面分辨率（该文件可能为纯音频或缺少视频轨）：{video_path}"
+        )
     return info.width, info.height, info.duration_seconds
 
 

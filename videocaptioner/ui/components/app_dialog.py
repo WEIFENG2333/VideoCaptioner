@@ -103,14 +103,29 @@ class AppDialog(MaskDialogBase):
     # MaskDialogBase 的整窗淡入会逐帧重栅格整个卡片+阴影（大卡片 ~9ms/帧），
     # 表现为弹窗「卡一下才出来」。只淡遮罩（纯色矩形），卡片即时出现。
     def showEvent(self, event):  # noqa: N802
+        self._closing = False
         QDialog.showEvent(self, event)
         self._fade_mask(0.0, 1.0, 140)
 
     def done(self, code):  # noqa: N802
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
         cleanup_infobar_managers(self)
-        self._fade_mask(1.0, 0.0, 100, on_finish=lambda: QDialog.done(self, code))
+        self._fade_mask(1.0, 0.0, 100, on_finish=lambda: self._finish_done(code))
+
+    def _finish_done(self, code: int) -> None:
+        self._closing = False
+        QDialog.done(self, code)
 
     def _fade_mask(self, start: float, end: float, duration: int, on_finish=None) -> None:
+        prev = getattr(self, "_mask_animation", None)
+        if prev is not None:
+            try:
+                prev.finished.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+            prev.stop()
         effect = QGraphicsOpacityEffect(self.windowMask)
         self.windowMask.setGraphicsEffect(effect)
         animation = QPropertyAnimation(effect, b"opacity", self)
@@ -118,11 +133,19 @@ class AppDialog(MaskDialogBase):
         animation.setEndValue(end)
         animation.setDuration(duration)
         animation.setEasingCurve(QEasingCurve.OutCubic)
-        animation.finished.connect(lambda: self.windowMask.setGraphicsEffect(None))
-        if on_finish is not None:
-            animation.finished.connect(on_finish)
-        animation.start()
+        animation.finished.connect(
+            lambda anim=animation: self._on_mask_fade_finished(anim, on_finish)
+        )
         self._mask_animation = animation  # 持引用，防动画被回收中断
+        animation.start()
+
+    def _on_mask_fade_finished(self, anim: QPropertyAnimation, on_finish) -> None:
+        if getattr(self, "_mask_animation", None) is not anim:
+            return
+        self._mask_animation = None
+        self.windowMask.setGraphicsEffect(None)
+        if on_finish is not None:
+            on_finish()
 
     # ------------------------------------------------------------- helpers
 

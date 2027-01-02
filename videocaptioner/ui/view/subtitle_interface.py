@@ -24,6 +24,7 @@ Ctrl+M / Delete / Ctrl+T）。
 from __future__ import annotations
 
 import os
+import tempfile
 from enum import Enum, auto
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Union
@@ -928,6 +929,7 @@ class SubtitleInterface(QWidget):
         self.task: Optional[SubtitleTask] = None
         self.subtitle_path: Optional[str] = None
         self._output_path: Optional[str] = None
+        self._working_input_dir: Optional[tempfile.TemporaryDirectory] = None
         # FAILED 细分：配置缺失（→打开配置）还是运行期失败（→重试），决定按钮文案=行为
         self._failure_is_config = False
         self._translated_count = 0
@@ -1144,6 +1146,7 @@ class SubtitleInterface(QWidget):
                 tr("subtitle.toast.load_failed"), str(exc), duration=INFOBAR_DURATION_ERROR, parent=self
             )
             return
+        self._clear_working_input_dir()
         self.subtitle_path = file_path
         self.task = None
         self._output_path = None
@@ -1165,6 +1168,7 @@ class SubtitleInterface(QWidget):
         )
         if not dialog.exec():
             return
+        self._clear_working_input_dir()
         self.subtitle_path = None
         self.task = None
         self._output_path = None
@@ -1204,16 +1208,36 @@ class SubtitleInterface(QWidget):
         elif self.state == PageState.DONE:
             self._enter_synthesis()
 
+    def _clear_working_input_dir(self):
+        if self._working_input_dir is not None:
+            try:
+                self._working_input_dir.cleanup()
+            except OSError:
+                pass
+            self._working_input_dir = None
+
+    def _snapshot_table_input(self) -> str:
+        """把当前表格内容（含用户编辑/合并/删除）无损暂存为私有临时 .json 供线程消费，
+        绝不覆写用户原始 .ass/.vtt/.srt 文件（避免把 SRT 写进 .ass 破坏原文件并致解析变空）。"""
+        assert self.subtitle_path is not None
+        self._clear_working_input_dir()
+        tmp_dir = tempfile.TemporaryDirectory(prefix="vc_sub_input_")
+        stem = Path(self.subtitle_path).stem or "subtitle"
+        snapshot = Path(tmp_dir.name) / f"{stem}.json"
+        ASRData.from_json(self.model.raw()).save(str(snapshot))
+        self._working_input_dir = tmp_dir
+        return str(snapshot)
+
     def _start_processing(self):
         if not self.subtitle_path:
             return
         if self.controller.is_processing():
             self._warn_processing()
             return
-        # 把表格当前内容（含用户编辑/合并/删除）写回源文件再构建任务
-        if self.model.raw():
-            ASRData.from_json(self.model.raw()).to_srt(save_path=self.subtitle_path)
+        # 输出路径仍锚定用户原文件（如 foo.ass -> foo.en.srt），输入改为读取无损 JSON 快照。
         self.task = TaskFactory.create_subtitle_task(file_path=self.subtitle_path)
+        if self.model.raw():
+            self.task.subtitle_path = self._snapshot_table_input()
         self._launch_task()
 
     def _launch_task(self):
@@ -1448,6 +1472,7 @@ class SubtitleInterface(QWidget):
 
     def set_task(self, task: SubtitleTask):
         """外部（流水线）注入任务：加载字幕进表格，保留任务配置。"""
+        self._clear_working_input_dir()
         self.task = task
         self.subtitle_path = task.subtitle_path
         self._output_path = None
@@ -1504,4 +1529,5 @@ class SubtitleInterface(QWidget):
     def closeEvent(self, event):
         self._disconnect_config_signals()
         self.controller.shutdown()
+        self._clear_working_input_dir()
         super().closeEvent(event)

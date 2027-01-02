@@ -312,10 +312,7 @@ class SettingsGroup(QFrame):
         self.syncStyle()
 
     def addRow(self, row: "SettingRow") -> "SettingRow":  # noqa: N802
-        if self._rows:
-            self._rows[-1].setLast(False)
         self._rows.append(row)
-        row.setLast(True)
         row.installEventFilter(self)
         self.boxLayout.addWidget(row)
         self._refresh_row_edges()
@@ -327,12 +324,14 @@ class SettingsGroup(QFrame):
         return note
 
     def eventFilter(self, watched, event):  # noqa: N802
-        if event.type() in {QEvent.Show, QEvent.Hide}:
+        # 只监听行自身的 ShowToParent / HideToParent（即 row.setVisible 变化），
+        # 绝不响应父容器切换页面/弹窗打开触发的逐行 Show/Hide 级联，消除 O(N^2) 样式风暴。
+        if event.type() in {QEvent.ShowToParent, QEvent.HideToParent}:
             self._refresh_row_edges()
         return super().eventFilter(watched, event)
 
     def _refresh_row_edges(self) -> None:
-        visible_rows = [row for row in self._rows if row.isVisible()]
+        visible_rows = [row for row in self._rows if not row.isHidden()]
         last_visible = visible_rows[-1] if visible_rows else None
         for row in self._rows:
             row.setLast(row is last_visible)
@@ -458,10 +457,12 @@ class SettingRow(QFrame):
         self._sync_control_styles()
 
     def setLast(self, is_last: bool) -> None:  # noqa: N802
+        if self._is_last == is_last:
+            return
         self._is_last = is_last
-        self.syncStyle()
+        self._apply_row_style()
 
-    def syncStyle(self) -> None:
+    def _apply_row_style(self) -> None:
         palette = app_palette()
         border = "none" if self._is_last else f"1px solid {palette.line_soft}"
         self.setStyleSheet(
@@ -486,6 +487,9 @@ class SettingRow(QFrame):
             }}
             """
         )
+
+    def syncStyle(self) -> None:
+        self._apply_row_style()
         self._sync_control_styles()
 
     def _sync_control_styles(self) -> None:

@@ -2218,9 +2218,8 @@ class SettingsDialog(MaskDialogBase):
         self._closing = False
         if main_window is not None:
             main_window.installEventFilter(self)
-        # 卡片阴影是静态的（淡入/淡出只动遮罩、不动卡片，见 showEvent/done），
-        # 不再每帧重栅格，因此可以用更柔和的大 blur 让卡片更有浮起感。
-        self.setShadowEffect(48, (0, 12), QColor(0, 0, 0, 130))
+        # 卡片阴影保持轻量模糊半径：Windows 高 DPI 软件渲染下过大的 blur 会显著拖慢弹窗重绘。
+        self.setShadowEffect(24, (0, 8), QColor(0, 0, 0, 120))
         self.setMaskColor(QColor(0, 0, 0, 150))
         self.setClosableOnMaskClicked(True)  # 点遮罩空白处关闭设置弹窗
         # 卡片按固定尺寸居中，而非被遮罩拉满
@@ -2307,6 +2306,13 @@ class SettingsDialog(MaskDialogBase):
         QDialog.done(self, code)
 
     def _fade_mask(self, start: float, end: float, duration: int, on_finish=None) -> None:
+        prev = getattr(self, "_mask_animation", None)
+        if prev is not None:
+            try:
+                prev.finished.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+            prev.stop()
         effect = QGraphicsOpacityEffect(self.windowMask)
         self.windowMask.setGraphicsEffect(effect)
         animation = QPropertyAnimation(effect, b"opacity", self)
@@ -2314,11 +2320,19 @@ class SettingsDialog(MaskDialogBase):
         animation.setEndValue(end)
         animation.setDuration(duration)
         animation.setEasingCurve(QEasingCurve.OutCubic)
-        animation.finished.connect(lambda: self.windowMask.setGraphicsEffect(None))
-        if on_finish is not None:
-            animation.finished.connect(on_finish)
-        animation.start()
+        animation.finished.connect(
+            lambda anim=animation: self._on_mask_fade_finished(anim, on_finish)
+        )
         self._mask_animation = animation  # 持引用，防止动画被回收中断
+        animation.start()
+
+    def _on_mask_fade_finished(self, anim: QPropertyAnimation, on_finish) -> None:
+        if getattr(self, "_mask_animation", None) is not anim:
+            return
+        self._mask_animation = None
+        self.windowMask.setGraphicsEffect(None)
+        if on_finish is not None:
+            on_finish()
 
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
