@@ -22,6 +22,7 @@ _SAMPLE_LIMIT = 50
 _TWO_LINE_COVERAGE = 0.70
 _PARALLEL_EVIDENCE = 0.70
 _REVISION_SIMILARITY = 0.55
+_MIN_LATIN_LETTERS = 20
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,15 @@ def _script_class(text: str) -> str:
     return found[0] if len(found) == 1 else "mixed" if found else "other"
 
 
-def _parallel_pair_evidence(top: str, bottom: str) -> bool:
+def _different_languages(top: str, bottom: str) -> bool:
+    try:
+        return detect(top) != detect(bottom)
+    except LangDetectException:
+        return False
+
+
+def _parallel_pair_evidence(top: str, bottom: str) -> bool | None:
+    """Defer ambiguous Latin-script pairs to a file-level language check."""
     a, b = _normalized(top), _normalized(bottom)
     if not a or not b:
         return False
@@ -86,10 +95,9 @@ def _parallel_pair_evidence(top: str, bottom: str) -> bool:
     # paraphrases; ordinary visual wrapping normally continues the sentence.
     if SequenceMatcher(None, a, b).ratio() >= _REVISION_SIMILARITY:
         return True
-    try:
-        return detect(top) != detect(bottom)
-    except LangDetectException:
-        return False
+    if top_script == bottom_script == "latin":
+        return None
+    return _different_languages(top, bottom)
 
 
 def has_parallel_text_tracks(cues: list[ParsedSrtCue]) -> bool:
@@ -100,9 +108,28 @@ def has_parallel_text_tracks(cues: list[ParsedSrtCue]) -> bool:
     if len(two_line) / len(cues) < _TWO_LINE_COVERAGE:
         return False
     sample = two_line[:_SAMPLE_LIMIT]
-    evidence = sum(
-        _parallel_pair_evidence(cue.text_lines[0], cue.text_lines[1]) for cue in sample
-    )
+    evidence = 0
+    latin_pairs = []
+    for cue in sample:
+        top, bottom = (re.sub(r"<[^>]+>|\{\\[^}]+\}", "", line) for line in cue.text_lines)
+        parallel = _parallel_pair_evidence(top, bottom)
+        if parallel is None:
+            latin_pairs.append((top, bottom))
+        elif parallel:
+            evidence += 1
+
+    # Short phrases like "Hello!" and "How are you?" get unreliable individual
+    # language guesses. Repeated cues should not inflate the available sample.
+    if latin_pairs:
+        # Changes in case or punctuation do not make a repeated phrase
+        # independent evidence. Keep the original words for language detection.
+        columns = [
+            " ".join({_normalized(line): line for line in lines}.values())
+            for lines in zip(*latin_pairs)
+        ]
+        if all(sum(ch.isalpha() for ch in text) >= _MIN_LATIN_LETTERS for text in columns):
+            if _different_languages(*columns):
+                evidence += len(latin_pairs)
     return evidence / len(sample) >= _PARALLEL_EVIDENCE
 
 

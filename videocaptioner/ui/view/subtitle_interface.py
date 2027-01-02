@@ -50,6 +50,7 @@ from PyQt5.QtWidgets import (
     QStackedWidget,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -361,6 +362,15 @@ class SubtitleTableView(QTableView):
         self._hover_row = -1
         self._dbl_global = None  # 最近一次双击的全局坐标，供行内编辑器定位光标
         self.setMouseTracking(True)
+        # 拖动窗口或折叠设置栏时合并连续的列宽变化，避免每次增量翻译都重排整张表。
+        self._resize_rows = QTimer(self)
+        self._resize_rows.setSingleShot(True)
+        self._resize_rows.timeout.connect(self.resizeRowsToContents)
+        self.horizontalHeader().sectionResized.connect(self._on_column_resized)
+
+    def _on_column_resized(self, column: int, _old: int, _new: int) -> None:
+        if column >= 2 and self.model() is not None and self.model().rowCount():
+            self._resize_rows.start(120)
 
     def hoverRow(self) -> int:
         return self._hover_row
@@ -412,6 +422,9 @@ class SubtitleLineEditor(QLineEdit):
         self.setCursorPosition(pos)
 
 
+_CELL_PADDING = 14
+
+
 class SubtitleEditDelegate(QStyledItemDelegate):
     """字幕单元格编辑委托。
 
@@ -423,6 +436,13 @@ class SubtitleEditDelegate(QStyledItemDelegate):
     def __init__(self, view: SubtitleTableView):
         super().__init__(view)
         self._view = view
+
+    def sizeHint(self, option, index):
+        # Qt 计算折行高度时没有扣除样式表里的左右留白。
+        if index.column() >= 2:
+            option = QStyleOptionViewItem(option)
+            option.rect.adjust(_CELL_PADDING, 0, -_CELL_PADDING, 0)
+        return super().sizeHint(option, index)
 
     def paint(self, painter, option, index):
         if (
@@ -662,13 +682,14 @@ class SubtitleTablePanel(WorkbenchPanel):
         )
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(54)
+        self.table.verticalHeader().setMinimumSectionSize(54)
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(
             QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
         )
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.table.setWordWrap(False)
+        self.table.setWordWrap(True)
         self.table.setFrameShape(QFrame.NoFrame)
         self.stack.addWidget(self.table)
         self.bodyLayout.addWidget(self.stack, 1)
@@ -730,7 +751,7 @@ class SubtitleTablePanel(WorkbenchPanel):
                 outline: none;
             }}
             QTableView#subtitleTable::item {{
-                padding: 0 14px;
+                padding: 0 {_CELL_PADDING}px;
                 border-bottom: 1px solid {palette.line_soft};
                 border-right: 1px solid {palette.line_soft};
             }}
@@ -1153,6 +1174,7 @@ class SubtitleInterface(QWidget):
         self.model.replace_all(asr_data.to_json())
         self.tablePanel.setFile(Path(file_path).name, loaded=True)
         self._apply_state(PageState.READY)
+        self.tablePanel.table.resizeRowsToContents()
 
     def _reset_to_empty(self):
         """清空当前字幕、回到初始空态：报错或完成后可一键重来（处理中先取消再清）。"""

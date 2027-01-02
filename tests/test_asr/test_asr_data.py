@@ -488,6 +488,63 @@ class TestFileIOEdgeCases:
 class TestParseEdgeCases:
     """测试解析边缘情况"""
 
+    @pytest.mark.parametrize(
+        "pairs",
+        [
+            [("Hello!", "How are you?")],
+            [("Hello" + mark, "How are you" + mark) for mark in (".", "!", "...", "?", "?!", "!!")],
+            [("<i>Yes.</i>", "I know.")] * 6,
+            [
+                ("Hello!", "How are you?"),
+                ("Yes.", "I know."),
+                ("Okay.", "Thank you."),
+                ("Not yet.", "Are you sure?"),
+                ("Good.", "That is fine."),
+                ("I see.", "Let us go."),
+                ("Where?", "Right here."),
+                ("Why?", "I have no idea."),
+            ],
+            [("When the morning sun comes through the window,", "we can start the experiment.")],
+            [("123", "...")],
+        ],
+    )
+    def test_import_multiline_english_preserves_original(self, tmp_path, monkeypatch, pairs):
+        from langdetect import DetectorFactory
+
+        from videocaptioner.core.entities import SubtitleLayoutEnum
+
+        monkeypatch.setattr(DetectorFactory, "seed", 0)
+        srt = "\n".join(
+            f"{i}\n00:00:0{i},000 --> 00:00:0{i+1},000\n{first}\n{second}\n"
+            for i, (first, second) in enumerate(pairs, 1)
+        )
+        path = tmp_path / "multiline.srt"
+        path.write_text(srt, encoding="utf-8")
+
+        data = ASRData.from_subtitle_file(str(path))
+
+        assert [s.text for s in data.segments] == [f"{a}\n{b}" for a, b in pairs]
+        assert all(not s.translated_text for s in data.segments)
+        assert data.to_srt(SubtitleLayoutEnum.ONLY_ORIGINAL) == srt
+
+    @pytest.mark.parametrize(
+        "first, second",
+        [
+            ("Good morning!", "早上好！"),
+            ("你好！", "Hello!"),
+            ("This train will arrive at the station in ten minutes.",
+             "Este tren llegará a la estación en diez minutos."),
+        ],
+    )
+    def test_parse_bilingual_srt_keeps_translation(self, monkeypatch, first, second):
+        from langdetect import DetectorFactory
+
+        monkeypatch.setattr(DetectorFactory, "seed", 0)
+        srt = f"1\n00:00:00,000 --> 00:00:01,000\n{first}\n{second}\n"
+        segment = ASRData.from_srt(srt).segments[0]
+        assert segment.text == first
+        assert segment.translated_text == second
+
     def test_parse_malformed_srt(self):
         """测试畸形SRT"""
         malformed = """1
