@@ -2248,10 +2248,14 @@ class SettingsDialog(MaskDialogBase):
             switch_to(target)
 
     def open_at(self, page_key: str) -> bool:
-        """切到指定分类并弹出；分类无效则不弹、返回 False。"""
+        """切到指定分类并弹出；分类无效则不弹、返回 False；已弹出时直接切换避免递归 exec。"""
         if not self.settingInterface.setCurrentPage(page_key):
             return False
-        self.exec()
+        if self.isVisible():
+            self.raise_()
+            self.activateWindow()
+        else:
+            self.exec()
         return True
 
     def showEvent(self, event):  # noqa: N802

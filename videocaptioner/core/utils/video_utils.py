@@ -167,6 +167,22 @@ def check_cuda_available() -> bool:
         return False
 
 
+def _soft_subtitle_codec(output_suffix: str, subtitle_suffix: str) -> Optional[str]:
+    """按输出容器与字幕格式选择兼容的软字幕编码器；返回 None 表示容器不支持，需回退硬字幕。
+
+    - MP4/MOV/M4V 只支持 mov_text；
+    - Matroska（MKV/MKS）不支持 mov_text，原生支持 ass / srt（保留 ASS 样式或 SRT 文本）；
+    - WebM/AVI/FLV 软字幕兼容性差或不支持，回退硬字幕。
+    """
+    out = output_suffix.lower()
+    sub = subtitle_suffix.lower()
+    if out in {".mp4", ".m4v", ".mov"}:
+        return "mov_text"
+    if out in {".mkv", ".mks"}:
+        return "ass" if sub in {".ass", ".ssa"} else "srt"
+    return None
+
+
 def add_subtitles(
     input_file: str,
     subtitle_file: str,
@@ -202,12 +218,13 @@ def add_subtitles(
         if suffix == ".ass":
             processed_subtitle = auto_wrap_ass_file(temp_subtitle_path)
 
-        # 如果是WebM格式，强制使用硬字幕
-        if Path(output).suffix.lower() == ".webm":
+        output_suffix = Path(output).suffix.lower()
+        soft_codec = _soft_subtitle_codec(output_suffix, suffix) if soft_subtitle else None
+        if soft_subtitle and soft_codec is None:
             soft_subtitle = False
-            logger.debug("WebM format, forcing hard subtitles")
+            logger.debug("Container %s does not support soft subtitles, forcing hard subtitles", output_suffix)
 
-        if soft_subtitle:
+        if soft_subtitle and soft_codec is not None:
             # 添加软字幕
             cmd = [
                 "ffmpeg",
@@ -220,7 +237,7 @@ def add_subtitles(
                 "-c:a",
                 "copy",
                 "-c:s",
-                "mov_text",
+                soft_codec,
                 "-y",
                 output,
             ]

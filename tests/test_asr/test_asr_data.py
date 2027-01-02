@@ -653,6 +653,38 @@ Text1
         asr_data = ASRData.from_vtt(vtt)
         assert len(asr_data.segments) == 1
 
+    def test_from_subtitle_file_supports_utf16_le_be_and_gb18030(self, tmp_path):
+        srt_text = "1\n00:00:01,000 --> 00:00:02,500\n你好，UTF-16 字幕测试\n"
+        for name, enc in [
+            ("le.srt", "utf-16"),
+            ("be.srt", "utf-16-be"),
+            ("gb.srt", "gb18030"),
+        ]:
+            p = tmp_path / name
+            if enc == "utf-16-be":
+                p.write_bytes(b"\xfe\xff" + srt_text.encode("utf-16-be"))
+            else:
+                p.write_bytes(srt_text.encode(enc))
+            loaded = ASRData.from_subtitle_file(str(p))
+            assert len(loaded.segments) == 1
+            assert loaded.segments[0].text == "你好，UTF-16 字幕测试"
+
+    def test_from_vtt_handles_crlf_mid_file_notes_and_html_entities(self):
+        vtt = (
+            "\ufeffWEBVTT\r\n\r\n"
+            "REGION\r\nid:r1\r\n\r\n"
+            "00:01.000 --> 00:03.000 align:start\r\n"
+            "<v Host><c.yellow>Tom &amp; Jerry</c></v>\r\n\r\n"
+            "NOTE mid-file note\r\nshould be skipped\r\n\r\n"
+            "00:04.000 --> 00:06.000\r\n"
+            "&lt;Hello&gt;&nbsp;World\r\n"
+        )
+        loaded = ASRData.from_vtt(vtt)
+        assert [(s.start_time, s.end_time, s.text) for s in loaded.segments] == [
+            (1000, 3000, "Tom & Jerry"),
+            (4000, 6000, "<Hello> World"),
+        ]
+
 
 class TestHandleLongPath:
     """Windows 长路径前缀处理"""
